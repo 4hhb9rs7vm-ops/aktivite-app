@@ -30,6 +30,7 @@ import { Lang } from '@/lib/i18n';
 import {
   Friend,
   FRIEND_LIMIT,
+  friendOccLabel,
   getFriends,
   isFriendsSetup,
   loadMutes,
@@ -42,6 +43,7 @@ import {
 } from '@/lib/friends';
 import { checkDisplayName, cleanDisplayName, Me, NAME_MAX, nameError, nameLength } from '@/lib/me';
 import { Avatar, QrSheet } from '@/components/QrSheet';
+import { momentLabel } from '@/lib/inbox';
 import { setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import { hasNotificationPermission, requestNotificationPermission } from '@/lib/notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -146,7 +148,7 @@ const T = {
       cooldown: (_n: string) => 'Az önce sordun. Aynı kişiye 4 saatte bir sorabilirsin.',
       limit: (n: string) => `${n} bugün yeterince soru aldı. Yarın tekrar dene.`,
       off: (n: string) => `${n} soru almayı kapatmış.`,
-      quiet: (n: string) => `${n} için şu an gece saati. Sabah 09:00'dan sonra sorabilirsin.`,
+      quiet: (n: string) => `${n} için şu an sessiz saat (23:00–08:00). Sabah 08:00'den sonra sorabilirsin.`,
       no_device: (n: string) => `${n} bildirimlerini kapatmış, soru ulaşmıyor.`,
     } as Record<Exclude<AskResult, 'ok' | 'not_friend' | 'network'>, (n: string) => string>,
     allowTitle: 'Arkadaşlarım bana sorabilsin',
@@ -208,6 +210,8 @@ const T = {
     sentText: (n: string) => `${n || 'Arkadaşın'} listene eklendi. Şu anki anını görebilir, ona “Şu an ne yapıyorsun?” diye sorabilirsin 👀`,
     newFriend: (names: string) => `🎉 ${names} arkadaşın oldu`,
     newFriendSub: 'Listene eklendi.',
+    metVia: (m: string) => `${m} tanıştınız`,
+    fresh: 'YENİ',
     removeShort: 'Kaldır',
     notifOffTitle: '🔕 Bildirimlerin kapalı',
     notifOffText: 'Arkadaşların “Şu an ne yapıyorsun?” diye sorunca ya da davetinle eklenince haber alamazsın.',
@@ -283,7 +287,7 @@ const T = {
       cooldown: (_n: string) => 'You just asked. You can ask the same person every 4 hours.',
       limit: (n: string) => `${n} has had enough questions today. Try again tomorrow.`,
       off: (n: string) => `${n} has turned off questions.`,
-      quiet: (n: string) => `It's night time for ${n}. You can ask after 9 am.`,
+      quiet: (n: string) => `It's quiet hours for ${n} (11 pm–8 am). You can ask after 8 am.`,
       no_device: (n: string) => `${n} has notifications off, so the question can't reach them.`,
     } as Record<Exclude<AskResult, 'ok' | 'not_friend' | 'network'>, (n: string) => string>,
     allowTitle: 'Let my friends ask me',
@@ -344,6 +348,8 @@ const T = {
     sentText: (n: string) => `${n || 'Your friend'} was added to your list. See their current moment and ask “What are you doing right now?” 👀`,
     newFriend: (names: string) => `🎉 ${names} is now your friend`,
     newFriendSub: 'Added to your list.',
+    metVia: (m: string) => `Met while ${m.toLowerCase()}`,
+    fresh: 'NEW',
     removeShort: 'Remove',
     notifOffTitle: '🔕 Notifications are off',
     notifOffText: "You won't know when friends ask what you're doing or join with your invite.",
@@ -1116,7 +1122,15 @@ export function FriendsTab({
                       {f.name}
                     </Text>
                     {isMuted ? <Ionicons name="notifications-off-outline" size={14} color={MUTED} /> : null}
+                    {f.via && f.since && Date.now() - Date.parse(f.since) < 3 * 86400000 ? (
+                      <Text style={styles.freshPill}>{t.fresh}</Text>
+                    ) : null}
                   </View>
+                  {f.occupation || f.via ? (
+                    <Text style={styles.metaLine} numberOfLines={1}>
+                      {[friendOccLabel(f.occupation, lang), f.via ? t.metVia(momentLabel(f.via, lang)) : null].filter(Boolean).join(' · ')}
+                    </Text>
+                  ) : null}
                   {info ? (
                     <View style={styles.statusRow}>
                       <info.Icon size={15} color={info.fg} weight="duotone" />
@@ -1669,6 +1683,17 @@ const styles = StyleSheet.create({
     minHeight: 68,
   },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  metaLine: { fontFamily: F.medium, fontSize: 12, color: '#7A7F94' },
+  freshPill: {
+    fontFamily: F.bold,
+    fontSize: 10,
+    color: '#0F2A52',
+    backgroundColor: '#F4B88A',
+    borderRadius: 999,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    overflow: 'hidden',
+  },
   name: { fontFamily: F.bold, fontSize: 15, color: INK, flexShrink: 1 },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   status: { fontFamily: F.regular, fontSize: 13, color: INK, flexShrink: 1 },

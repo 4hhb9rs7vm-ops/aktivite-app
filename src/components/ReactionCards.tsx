@@ -6,9 +6,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { Lang } from '@/lib/i18n';
-import { reactionsFor, type CatReaction } from '@/lib/catalog';
+import { isTimedReaction, reactionsFor, type CatReaction } from '@/lib/catalog';
 import {
   fetchAskStatus,
   fetchReactionBox,
@@ -18,6 +19,9 @@ import {
   type AskStatus,
   type ReactionStats,
 } from '@/lib/reactions';
+import { hasNotificationPermission, requestNotificationPermission } from '@/lib/notifications';
+import { registerPushToken } from '@/lib/ask';
+import { getNotifyMode, setNotifyMode } from '@/lib/inbox';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
@@ -42,6 +46,14 @@ const TEXT = {
     full: 'Şu an bu anda ulaşacak kimse yok, biraz sonra dene.',
     limit: 'Bu saatlik tepki hakkın doldu.',
     error: 'Gönderilemedi, tekrar dene.',
+    nAsk: '🔔 Cevap gelince haber verelim mi?',
+    nReact: '🔔 Karşılık gelince haber verelim mi?',
+    nSub: 'Sadece sana bir şey gelince. 23:00–08:00 sessiz.',
+    nYes: 'Haber ver',
+    nNo: 'Şimdi değil',
+    nOkAsk: '✓ Tamam, cevap gelince haber vereceğiz.',
+    nOkReact: '✓ Tamam, karşılık gelince haber vereceğiz.',
+    nDenied: 'Bildirim izni kapalı. Telefonun ayarlarından Şu An bildirimlerini açınca gelmeye başlar.',
   },
   en: {
     kicker: 'LEAVE SOMETHING FOR PEOPLE DOING THE SAME',
@@ -60,10 +72,32 @@ const TEXT = {
     full: "There's no one to reach in this moment right now, try again a bit later.",
     limit: "You've used this hour's reactions.",
     error: "Couldn't send, try again.",
+    nAsk: '🔔 Want us to tell you when answers come in?',
+    nReact: '🔔 Want us to tell you when someone replies?',
+    nSub: 'Only when something comes to you. Quiet 23:00–08:00.',
+    nYes: 'Notify me',
+    nNo: 'Not now',
+    nOkAsk: "✓ Done, we'll let you know when answers come in.",
+    nOkReact: "✓ Done, we'll let you know when someone replies.",
+    nDenied: 'Notifications are off. Turn them on for Şu An in your phone settings.',
   },
 };
 
 const label = (r: { tr: string; en: string }, lang: Lang) => ((lang as string) === 'tr' ? r.tr : r.en);
+
+// 1.6.0b: tepki ya da soru gönderilince bildirim izni (yalnızca izni ya da Mesaj kutusu bildirimi olmayanlara).
+// "Şimdi değil" denirse 7 gün sorulmaz. Telefonun izin penceresi ancak "Haber ver"e basınca açılır.
+const PROMPT_SNOOZE_KEY = 'notify_prompt_snooze_v1';
+const PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+async function shouldPromptNotify(): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(PROMPT_SNOOZE_KEY);
+    if (raw && Date.now() - Number(raw) < PROMPT_SNOOZE_MS) return false;
+  } catch {}
+  const [perm, mode] = await Promise.all([hasNotificationPermission().catch(() => false), getNotifyMode()]);
+  if (mode === undefined || mode === 'off') return false; // bağlantı yok ya da bilerek kapattı
+  return !(perm && mode);
+}
 
 export function ReactionBox({
   activityId,
@@ -86,12 +120,15 @@ export function ReactionBox({
   const [stats, setStats] = useState<ReactionStats | null>(null);
   const [ask, setAsk] = useState<AskStatus | null>(null);
   const [askOpen, setAskOpen] = useState(true); // soru tepkisini cevaplayabilecek biri var mı (sunucu)
-  const all: CatReaction[] = reactionsFor(activityId);
+  const [prompt, setPrompt] = useState<'ask' | 'ok' | 'denied' | null>(null); // bildirim izni kartı
+  const [promptBusy, setPromptBusy] = useState(false);
+  const all: CatReaction[] = reactionsFor(activityId, sent);
   // Soru tepkileri yalnızca yeni sürümü kullananlara gider; bugün bu anda öyle biri yoksa soru gösterilmez
-  // Soru tepkisi en başta: karşılıklı etkileşimi o başlatıyor
+  // Soru tepkisi en başta: karşılıklı etkileşimi o başlatıyor. 1.6.0c: ardından saatin tepkisi (Günaydın, İyi geceler…)
+  const rank = (r: CatReaction) => (r.kind === 'ask' ? 0 : isTimedReaction(r) ? 1 : 2);
   const list: CatReaction[] = all
     .filter((r) => r.kind !== 'ask' || askOpen || r.key === sent)
-    .sort((a, b) => (a.kind === 'ask' ? 0 : 1) - (b.kind === 'ask' ? 0 : 1));
+    .sort((a, b) => rank(a) - rank(b));
   const onOpenRef = useRef(onOpen);
   onOpenRef.current = onOpen;
 
@@ -107,6 +144,7 @@ export function ReactionBox({
     setSent(null);
     setStats(null);
     setAsk(null);
+    setPrompt(null);
     if (!reactionsFor(activityId).length) return;
     Promise.all([fetchReactionBox(activityId), sentReactionKey(activityId)])
       .then(([box, key]) => {
@@ -158,11 +196,31 @@ export function ReactionBox({
         setNote(null);
         setSent(r.key);
         onSent?.();
+        shouldPromptNotify()
+          .then((v) => v && setPrompt('ask'))
+          .catch(() => {});
       } else setNote(tx.full);
     } else if (res.error === 'once') setNote(tx.once);
     else if (res.error === 'limit') setNote(tx.limit);
     else if (res.error === 'closed' || res.error === 'key' || res.error === 'not_picked') setOpen(false);
     else setNote(tx.error);
+  }
+
+  async function acceptNotify() {
+    if (promptBusy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setPromptBusy(true);
+    let ok = await hasNotificationPermission().catch(() => false);
+    if (!ok) ok = await requestNotificationPermission().catch(() => false);
+    if (ok) await registerPushToken(true).catch(() => {});
+    await setNotifyMode('instant'); // izin sonradan açılırsa da bildirim gelsin
+    setPromptBusy(false);
+    setPrompt(ok ? 'ok' : 'denied');
+  }
+
+  function declineNotify() {
+    AsyncStorage.setItem(PROMPT_SNOOZE_KEY, String(Date.now())).catch(() => {});
+    setPrompt(null);
   }
 
   if (!open || !list.length) return null;
@@ -191,6 +249,29 @@ export function ReactionBox({
             {isAsk ? tx.askedTo : tx.wentTo}
           </Text>
         </View>
+        {prompt === 'ask' ? (
+          <View style={styles.nCard}>
+            <Text style={styles.nTitle}>{isAsk ? tx.nAsk : tx.nReact}</Text>
+            <Text style={styles.nSub}>{tx.nSub}</Text>
+            <View style={styles.nBtns}>
+              <Pressable
+                onPress={acceptNotify}
+                disabled={promptBusy}
+                style={({ pressed }) => [styles.nYes, pressed && { opacity: 0.85 }]}
+                accessibilityRole="button"
+              >
+                {promptBusy ? <ActivityIndicator size="small" color={NAVY} /> : <Text style={styles.nYesText}>{tx.nYes}</Text>}
+              </Pressable>
+              <Pressable onPress={declineNotify} hitSlop={8} style={styles.nNo} accessibilityRole="button">
+                <Text style={styles.nNoText}>{tx.nNo}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : prompt === 'ok' ? (
+          <Text style={styles.nOk}>{isAsk ? tx.nOkAsk : tx.nOkReact}</Text>
+        ) : prompt === 'denied' ? (
+          <Text style={styles.nDenied}>{tx.nDenied}</Text>
+        ) : null}
         <View style={styles.result}>
           <Text style={styles.resultHead} numberOfLines={1}>
             {isAsk ? tx.answersHead : tx.statsHead}
@@ -198,7 +279,7 @@ export function ReactionBox({
           {rows.length ? (
             rows.slice(0, 4).map((x) => (
               <View key={x.label} style={styles.barRow}>
-                <Text style={styles.barLabel} numberOfLines={1}>
+                <Text style={styles.barLabel} numberOfLines={2}>
                   {x.label}
                 </Text>
                 <View style={styles.barTrack}>
@@ -246,6 +327,16 @@ export function ReactionBox({
 }
 
 const styles = StyleSheet.create({
+  nCard: { backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 16, padding: 12, marginTop: 12 },
+  nTitle: { fontFamily: F.bold, fontSize: 15, lineHeight: 20, color: '#ffffff' },
+  nSub: { fontFamily: F.medium, fontSize: 12.5, color: SOFT, marginTop: 3 },
+  nBtns: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  nYes: { flex: 1, backgroundColor: PEACH, borderRadius: 12, paddingVertical: 10, alignItems: 'center', minHeight: 40, justifyContent: 'center' },
+  nYesText: { fontFamily: F.bold, fontSize: 14, color: NAVY },
+  nNo: { paddingVertical: 10, paddingHorizontal: 12 },
+  nNoText: { fontFamily: F.bold, fontSize: 14, color: SOFT },
+  nOk: { fontFamily: F.bold, fontSize: 13, color: '#7DE0AE', marginTop: 12 },
+  nDenied: { fontFamily: F.medium, fontSize: 12.5, color: PEACH, marginTop: 12, lineHeight: 18 },
   box: { backgroundColor: NAVY, borderRadius: 22, paddingVertical: 14, paddingHorizontal: 14, marginTop: 12 },
   kicker: { fontFamily: F.bold, fontSize: 11, letterSpacing: 0.8, color: PEACH },
   title: { fontFamily: F.bold, fontSize: 17, color: '#ffffff', marginTop: 3 },
@@ -270,7 +361,7 @@ const styles = StyleSheet.create({
   result: { marginTop: 12, paddingTop: 11, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.15)' },
   resultHead: { fontFamily: F.bold, fontSize: 10.5, letterSpacing: 0.7, color: SOFT },
   barRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
-  barLabel: { fontFamily: F.bold, fontSize: 13, color: '#ffffff', width: 150 },
+  barLabel: { fontFamily: F.bold, fontSize: 13, lineHeight: 17, color: "#ffffff", width: 150 },
   barTrack: { flex: 1, height: 8, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.12)', overflow: 'hidden' },
   barFill: { height: 8, borderRadius: 4, backgroundColor: PEACH },
   barPct: { fontFamily: F.bold, fontSize: 13, color: PEACH, width: 40, textAlign: 'right' },

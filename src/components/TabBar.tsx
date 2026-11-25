@@ -7,7 +7,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 
 import { Lang } from '@/lib/i18n';
 import { onPollsChanged, pollsBadge } from '@/lib/dailyQuestion';
-import { inboxUnread, onInboxChanged } from '@/lib/inbox';
+import { inboxUnreadCount, onInboxChanged } from '@/lib/inbox';
 
 export type TabId = 'now' | 'friends' | 'polls' | 'badges' | 'inbox' | 'me';
 
@@ -42,12 +42,14 @@ function TabItem({
   on,
   label,
   dot,
+  count = 0,
   onPress,
 }: {
   id: TabId;
   on: boolean;
   label: string;
   dot: boolean;
+  count?: number; // 1.6.0b: kırmızı rakam (Mesajlar)
   onPress: () => void;
 }) {
   const s = STYLE[id];
@@ -70,7 +72,13 @@ function TabItem({
     >
       <Animated.View style={[styles.pill, on && { backgroundColor: s.bg }, { transform: [{ scale }] }]}>
         <Ionicons name={on ? s.on : s.off} size={23} color={s.color} />
-        {dot ? <View style={styles.dot} /> : null}
+        {count > 0 ? (
+          <View style={styles.badge}>
+            <Text style={styles.badgeText}>{count > 9 ? '9+' : String(count)}</Text>
+          </View>
+        ) : dot ? (
+          <View style={styles.dot} />
+        ) : null}
       </Animated.View>
       <Text style={[styles.label, { color: on ? s.color : IDLE_LABEL }, on && styles.labelOn]}>{label}</Text>
     </Pressable>
@@ -102,13 +110,13 @@ export function TabBar({
   tabs.push('me');
   void showBadges;
 
-  // 1.6.0: Mesajlar sekmesinde nokta: son açılıştan beri yeni tepki ya da sorularına cevap geldi
-  const [inboxDot, setInboxDot] = useState(false);
+  // 1.6.0b: Mesajlar sekmesinde kırmızı rakam: son açılıştan beri gelen mesaj sayısı
+  const [inboxCount, setInboxCount] = useState(0);
   useEffect(() => {
     let alive = true;
     const refresh = () => {
-      inboxUnread()
-        .then((v) => alive && setInboxDot(v))
+      inboxUnreadCount()
+        .then((v) => alive && setInboxCount(v))
         .catch(() => {});
     };
     refresh();
@@ -163,7 +171,8 @@ export function TabBar({
           id={t}
           on={t === active}
           label={LABELS[t][lang]}
-          dot={t !== active && ((t === 'polls' && pollsDot) || (t === 'inbox' && inboxDot))}
+          dot={t !== active && t === 'polls' && pollsDot}
+          count={t !== active && t === 'inbox' ? inboxCount : 0}
           onPress={() => onChange(t)}
         />
       ))}
@@ -202,6 +211,21 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: '#FFFFFF',
   },
+  badge: {
+    position: 'absolute',
+    top: -3,
+    right: 6,
+    minWidth: 19,
+    height: 19,
+    paddingHorizontal: 5,
+    borderRadius: 10,
+    backgroundColor: '#E5484D',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { fontFamily: 'DMSans_700Bold', fontSize: 10.5, color: '#FFFFFF', lineHeight: 13 },
   label: { fontFamily: 'DMSans_500Medium', fontSize: 10.5 },
   labelOn: { fontFamily: 'DMSans_700Bold' },
 });

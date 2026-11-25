@@ -10,8 +10,8 @@ import { createClient } from 'jsr:@supabase/supabase-js@2';
 const PAIR_COOLDOWN_H = 4; // aynı kişiye 4 saatte bir
 const DAILY_LIMIT = 3; // bir kişi 24 saatte en fazla 3 soru alır
 const ANSWER_WINDOW_H = 3; // 3 saat içinde seçilen aktivite "cevap" sayılır
-const QUIET_FROM = 23; // karşı tarafın yerel saatiyle 23:00-09:00 arası soru gitmez
-const QUIET_TO = 9;
+const QUIET_FROM = 23; // karşı tarafın yerel saatiyle 23:00-08:00 arası soru gitmez (Mesaj kutusu bildirimleriyle aynı)
+const QUIET_TO = 8;
 
 const TEXT = {
   tr: {
@@ -179,7 +179,7 @@ async function handleAnswer(me: string): Promise<Response> {
 
 // ---- Davet bildirimleri ----
 // Her istek için her bildirim en fazla bir kez gider (notified_* sütunları).
-// Gece saatinde (karşı tarafın 23:00-09:00) bildirim gitmez; istek uygulamada zaten görünür.
+// Gece saatinde (karşı tarafın 23:00-08:00) bildirim gitmez; istek uygulamada zaten görünür.
 const INVITE_NOTIFY_WINDOW_MIN = 30; // sadece yeni olaylar için bildirim
 
 function isUuid(v: unknown): v is string {

@@ -142,6 +142,8 @@ import { istanbulToday, pollsVisible } from '@/lib/dailyQuestion';
 import { track } from '@/lib/analytics';
 import { SelamBanner, SelamCard } from '@/components/SelamCard';
 import { OptionalSlot } from '@/components/OptionalSlot';
+import { HomeInboxCard } from '@/components/HomeInboxCard';
+import { PlanHomeCard } from '@/components/PlanHomeCard';
 import { UpdateCard } from '@/components/UpdateCard';
 import { InboxTab } from '@/components/InboxTab';
 import { type Catalog, isSensitiveActivity, loadCachedCatalog, refreshCatalog } from '@/lib/catalog';
@@ -456,6 +458,24 @@ function applyCatalog(c: Catalog) {
 }
 
 
+// 1.6.0b: grupların sırası saate göre (24 Kasım seçim analizi):
+// 20:00–06:00 keyif ve ekran öne çıkıyor, 06:00–10:00 yolda ve dışarıda yükseliyor, diğer saatlerde katalog sırası.
+// Listede olmayan gruplar (sunucudan sonradan eklenen) kendi sıralarıyla sona eklenir.
+const GROUP_ORDER_BY_TIME: { from: number; to: number; order: string[] }[] = [
+  { from: 20, to: 24, order: ['fun', 'home', 'work', 'out'] },
+  { from: 0, to: 6, order: ['fun', 'home', 'work', 'out'] },
+  { from: 6, to: 10, order: ['home', 'out', 'fun', 'work'] },
+];
+function groupsForNow(hour: number = new Date().getHours()) {
+  const rule = GROUP_ORDER_BY_TIME.find((r) => hour >= r.from && hour < r.to);
+  if (!rule) return ACTIVITY_GROUPS;
+  const rank = (id: string) => {
+    const i = rule.order.indexOf(id);
+    return i === -1 ? rule.order.length + ACTIVITY_GROUPS.findIndex((g) => g.id === id) : i;
+  };
+  return [...ACTIVITY_GROUPS].sort((a, b) => rank(a.id) - rank(b.id));
+}
+
 const FILTERS = [
   { id: 'world', label: 'Herkes' },
   { id: 'campus', label: 'Kampüs' },
@@ -495,7 +515,8 @@ const FILTER_ICONS: Record<FilterId, ComponentType<{ size?: number; color?: stri
   campus: GraduationCap,
 };
 // fallback 'campus_all': kampüsten yeterli kişi yok, tüm üniversiteliler arasındaki oran döndü (1.5.2)
-type Ratio = { enough: boolean; pct?: number; fallback?: string } | null;
+// 1.6.0c: basis 'hour' → canlı kişi azken oran son 7 günün bu saatinden hesaplandı (etiket "Bu saatte")
+type Ratio = { enough: boolean; pct?: number; fallback?: string; basis?: 'live' | 'hour' } | null;
 type DashboardRow = { activity: string; cnt: number };
 
 
@@ -1012,8 +1033,45 @@ function Splash({ tx }: { tx: Strings }) {
   );
 }
 
-const BIG = 84;
-const BIG_H = 104;
+// 1.6.0b: Oran alanı kaydırılabilir; altta devamı varsa hafif solma gösterilir (aşağıda tepki kutusu olduğu belli olsun)
+function FadeScroll({ bg, children }: { bg: string; children: ReactNode }) {
+  const [h, setH] = useState(0);
+  const [ch, setCh] = useState(0);
+  const [y, setY] = useState(0);
+  const more = ch > h + 12 && y + h < ch - 12;
+  return (
+    <View style={styles.resultMiddle}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.resultScroll}
+        showsVerticalScrollIndicator={false}
+        onLayout={(e) => setH(e.nativeEvent.layout.height)}
+        onContentSizeChange={(_w, c) => setCh(c)}
+        onScroll={(e) => setY(e.nativeEvent.contentOffset.y)}
+        scrollEventThrottle={32}
+      >
+        {children}
+      </ScrollView>
+      {more ? (
+        <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 40 }}>
+          <Svg width="100%" height="100%">
+            <Defs>
+              <LinearGradient id="resFade" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0" stopColor={bg} stopOpacity="0" />
+                <Stop offset="1" stopColor={bg} stopOpacity="1" />
+              </LinearGradient>
+            </Defs>
+            <Rect x="0" y="0" width="100%" height="100%" fill="url(#resFade)" />
+          </Svg>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+// 1.6.0b: %15 küçük; altta tepki kutusuna yer kalsın (iPhone'da filtre satırıyla kesiliyordu)
+const BIG = 64; // 1.6.0b: 84 → 64; iPhone'da altındaki tepki kutusu ve sorular görünür kalsın
+const BIG_H = 78;
 
 function charWidth(ch: string) {
   if (ch >= '0' && ch <= '9') return BIG * 0.72;
@@ -2444,6 +2502,10 @@ export default function HomeScreen() {
   const [newTag, setNewTag] = useState(false);
   // 1.6.0: katalog sürümü (sunucudan aktivite listesi gelince ekran yeniden çizilir)
   const [catalogVer, setCatalogVer] = useState(0);
+  const [inboxCardOn, setInboxCardOn] = useState(false); // 1.6.0b: açılış kartı görünürken selam şeridi gizli
+  // 1.6.0c: ana ekran aşağı kaydırılınca saat/pil satırının arkası açık renk olsun (yazılar üst üste binmesin)
+  const [homeScrolled, setHomeScrolled] = useState(false);
+  const heroH = useRef(0);
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -3004,7 +3066,7 @@ export default function HomeScreen() {
     return onOpenTab((target) => {
       if (target === 'friends' && !FRIENDS_TAB_ENABLED) return;
       // Davet linki ya da arkadaş bildirimi: an ekranı açıksa önce ana ekrana dön (an kilidi korunur)
-      if (target === 'friends' || target === 'me') goHome();
+      if (target === 'friends' || target === 'me' || target === 'inbox') goHome();
       setTab(target);
     });
   }, []);
@@ -3627,7 +3689,7 @@ export default function HomeScreen() {
             <Sparkles key={filter + 'r'} color={fg} />
             <View style={[styles.badge, styles.badgeLive]}>
               <View style={styles.badgeDot} />
-              <Text style={[styles.badgeText, styles.badgeTextLive]}>{tx.live}</Text>
+              <Text style={[styles.badgeText, styles.badgeTextLive]}>{ratio?.basis === 'hour' ? tx.thisHour : tx.live}</Text>
             </View>
             <CountUp value={pct} color={fg} lang={lang} />
             <Text style={styles.line}>{shareLine}</Text>
@@ -3650,7 +3712,7 @@ export default function HomeScreen() {
                   </View>
                 ))}
               </View>
-              <Text style={styles.peopleText}>{tx.amongUsers}</Text>
+              <Text style={styles.peopleText}>{ratio?.basis === 'hour' ? tx.amongHour : tx.amongUsers}</Text>
             </View>
             {showCompare ? (
               <GuessCompare key={selected.id + '-' + guess} guess={guess} pct={pct} fg={fg} bg={bg} lang={lang} />
@@ -3866,11 +3928,7 @@ export default function HomeScreen() {
           {picking ? (
             <View style={styles.resultMiddle}>{body}</View>
           ) : (
-            <ScrollView
-              style={styles.resultMiddle}
-              contentContainerStyle={styles.resultScroll}
-              showsVerticalScrollIndicator={false}
-            >
+            <FadeScroll bg={bg}>
               {body}
               {/* 1.6.0: tepki kutusu ve alt soru / yaş / özet kartı, oran kartının hemen altında (sıra sunucudan) */}
               {!picking && (resultShown || noData) && !ratioError ? (
@@ -3892,7 +3950,7 @@ export default function HomeScreen() {
                   )}
                 />
               ) : null}
-            </ScrollView>
+            </FadeScroll>
           )}
 
 
@@ -4127,13 +4185,23 @@ export default function HomeScreen() {
 
   return (
     <View style={styles.homeRoot}>
-      <StatusBar style="light" />
+      <StatusBar style={homeScrolled ? 'dark' : 'light'} />
       <FadeIn style={{ flex: 1 }}>
         <ScrollView
           contentContainerStyle={{ paddingBottom: tabBottomSpace }}
           showsVerticalScrollIndicator={false}
+          scrollEventThrottle={32}
+          onScroll={(e) => {
+            const past = heroH.current > 0 && e.nativeEvent.contentOffset.y > heroH.current - insets.top;
+            if (past !== homeScrolled) setHomeScrolled(past);
+          }}
         >
-          <View style={[styles.hero, { paddingTop: insets.top + SP.sm }]}>
+          <View
+            style={[styles.hero, { paddingTop: insets.top + SP.sm }]}
+            onLayout={(e) => {
+              heroH.current = e.nativeEvent.layout.height;
+            }}
+          >
             <HeroPeople />
             <View style={styles.heroLiveRow}>
               {showHeroCount ? (
@@ -4239,7 +4307,26 @@ export default function HomeScreen() {
             {/* 1.5.9: son girişten beri yeni selam geldiyse tek satırlık şerit */}
             {/* 1.6.0: mağazada daha yeni sürüm varsa (sunucudan) */}
             <UpdateCard lang={lang} catalogVer={catalogVer} style={{ marginTop: SP.md }} />
-            <SelamBanner lang={lang} active={tab === 'now' && !selected && !dashboardOpen} style={{ marginTop: SP.md }} />
+            {/* 1.6.0b: Mesaj kutusunda yeni bir şey varsa açılış kartı; görünürken selam şeridi bu karta katılır */}
+            <HomeInboxCard
+              lang={lang}
+              active={tab === 'now' && !selected && !dashboardOpen}
+              onOpen={() => switchTab('inbox')}
+              onVisible={setInboxCardOn}
+              style={{ marginTop: SP.md }}
+            />
+            <SelamBanner lang={lang} active={tab === 'now' && !selected && !dashboardOpen && !inboxCardOn} style={{ marginTop: SP.md }} />
+            {/* 1.6.1: Plan anı (gündüz "Bu akşam ne yapıyorsun?", akşam planın anını tek dokunuşla seç) */}
+            <PlanHomeCard
+              lang={lang}
+              active={tab === 'now' && !selected && !dashboardOpen}
+              currentActivityId={lockVisible ? lock!.id : null}
+              onPick={(id) => {
+                const a = ACTIVITIES_BY_ID[id];
+                if (a) selectActivity(a);
+              }}
+              style={{ marginTop: SP.md }}
+            />
             {lockVisible ? (
               <PressableScale wrapStyle={{ marginTop: SP.lg }} style={hs.lockCard} onPress={() => reopenMoment(lock!)}>
                 <ActivityIcon activity={ACTIVITIES_BY_ID[lock!.id]} size={32} iconSize={17} />
@@ -4363,7 +4450,7 @@ export default function HomeScreen() {
               ))}
             </View>
 
-            {ACTIVITY_GROUPS.map((g, gi) => (
+            {groupsForNow().map((g, gi) => (
               <View key={g.id}>
                 <Text style={styles.groupTitle}>{(lang === 'tr' ? g.tr : g.en).toLocaleUpperCase(lang === 'tr' ? 'tr-TR' : 'en-US')}</Text>
                 <View style={styles.grid}>
@@ -4414,6 +4501,12 @@ export default function HomeScreen() {
           </View>
         </ScrollView>
       </FadeIn>
+      {homeScrolled ? (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', top: 0, left: 0, right: 0, height: insets.top, backgroundColor: '#F7F7F9', opacity: 0.97 }}
+        />
+      ) : null}
       {friendsTip && FRIENDS_TAB_ENABLED ? (
         <View style={[styles.tipWrap, { bottom: TAB_BAR_HEIGHT + insets.bottom + 6 }]} pointerEvents="box-none">
           <View style={styles.tip} accessibilityRole="alert">
@@ -4774,7 +4867,7 @@ const styles = StyleSheet.create({
     width: '100%',
     backgroundColor: '#ffffff',
     borderRadius: 28,
-    paddingVertical: SP.xl, // 1.6.0: tepki kutusu yukarı gelsin diye 28'den 20'ye
+    paddingVertical: SP.lg, // 1.6.0b: tepki kutusu yukarı gelsin diye 28 → 16
     paddingHorizontal: SP.xxl,
     alignItems: 'center',
     overflow: 'hidden',

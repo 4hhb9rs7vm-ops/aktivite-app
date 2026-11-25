@@ -117,7 +117,13 @@ export async function answerSub(activityId: string, key: string): Promise<SubSta
 }
 
 // Yaş grubunun bugünkü dağılımı. scope 'all': grupta yeterli kişi yok, herkesin dağılımı döndü.
-export type AgeToday = { scope: 'age' | 'all'; people: number; rows: { activity: string; pct: number }[] | null };
+// 1.6.0c: window '3h' → son 3 saatin seçimleri; az veri varsa 'hours7' (son 7 günün aynı saatleri), o da yoksa 'day'
+export type AgeToday = {
+  scope: 'age' | 'all';
+  people: number;
+  window: '3h' | 'hours7' | 'day';
+  rows: { activity: string; pct: number }[] | null;
+};
 export async function fetchAgeToday(age: string): Promise<AgeToday | null> {
   try {
     if (!(await ensureSession())) return null;
@@ -127,6 +133,7 @@ export async function fetchAgeToday(age: string): Promise<AgeToday | null> {
     return {
       scope: d.scope === 'age' ? 'age' : 'all',
       people: Number(d.people) || 0,
+      window: d.window === '3h' || d.window === 'hours7' ? d.window : 'day',
       // 1.6.0: hassas anlar (İbadet) yaş özetinde gösterilmez
       rows: Array.isArray(d.rows)
         ? d.rows

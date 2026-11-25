@@ -31,13 +31,26 @@ export type CatReaction = {
   en: string;
   kind: 'react' | 'ask';
   replies: CatOption[] | null;
+  // 1.6.0c: saate/güne göre tepki (Günaydın, İyi geceler, Hafta bitti…). İstanbul saati; null: her zaman
+  fromH: number | null;
+  toH: number | null;
+  dows: number[] | null; // 0: Pazar … 6: Cumartesi
 };
 export type CatSettings = {
   reactionFirst: boolean; // kaydırılabilir kartta önce tepki mi (yoksa önce alt soru)
   latestVersion: number; // mağazadaki son sürüm (1.6.0 = 10600)
   minVersion: number; // bunun altındakilere ısrarlı uyarı (0: kapalı)
 };
-export type Catalog = { groups: CatGroup[]; activities: CatActivity[]; subs: CatSub[]; reactions: CatReaction[]; settings: CatSettings };
+// 1.6.1: Plan anı seçenekleri (cat_plans). activities: o planla eşleşen anlar (boşsa eşleşme aranmaz)
+export type CatPlan = { key: string; emoji: string; tr: string; en: string; activities: string[] };
+export type Catalog = {
+  groups: CatGroup[];
+  activities: CatActivity[];
+  subs: CatSub[];
+  reactions: CatReaction[];
+  settings: CatSettings;
+  plans?: CatPlan[];
+};
 
 const KEY = 'catalog_v1';
 const ID_RE = /^[a-z_]{2,24}$/;
@@ -116,7 +129,20 @@ export function sanitizeCatalog(d: any): Catalog | null {
     const tr = str(r?.tr);
     const en = str(r?.en);
     if (!scope || !key || !KEY_RE.test(key) || !emoji || !tr || !en) continue;
-    reactions.push({ scope, key, emoji, tr, en, kind: r.kind === 'ask' ? 'ask' : 'react', replies: options(r.replies) });
+    const h = (v: unknown) => (typeof v === 'number' && v >= 0 && v <= 24 ? v : null);
+    const dows = Array.isArray(r.dows) ? r.dows.map(Number).filter((n: number) => n >= 0 && n <= 6) : null;
+    reactions.push({
+      scope,
+      key,
+      emoji,
+      tr,
+      en,
+      kind: r.kind === 'ask' ? 'ask' : 'react',
+      replies: options(r.replies),
+      fromH: h(r.from_h),
+      toH: h(r.to_h),
+      dows: dows && dows.length ? dows : null,
+    });
   }
   // Güvenlik: liste bariz eksikse (yanlış bir SQL sonrası) uygulamanın gömülü listesiyle devam et
   if (activities.filter((a) => !a.mood && a.group).length < 5 || groups.length < 1) return null;
@@ -126,7 +152,17 @@ export function sanitizeCatalog(d: any): Catalog | null {
     latestVersion: Number(st.latest_version) || 0,
     minVersion: Number(st.min_version) || 0,
   };
-  return { groups, activities, subs, reactions, settings };
+  const plans: CatPlan[] = [];
+  for (const p of Array.isArray(d.plans) ? d.plans : []) {
+    const key = str(p?.key, 24);
+    const emoji = str(p?.emoji, 16);
+    const tr = str(p?.tr);
+    const en = str(p?.en);
+    if (!key || !KEY_RE.test(key) || !emoji || !tr || !en) continue;
+    const acts = Array.isArray(p.activities) ? p.activities.filter((x: unknown) => typeof x === 'string' && ID_RE.test(x)) : [];
+    plans.push({ key, emoji, tr, en, activities: acts });
+  }
+  return { groups, activities, subs, reactions, settings, plans };
 }
 
 // '1.5.9' -> 10509 (sunucudaki app_version_code ile aynı)
@@ -153,7 +189,7 @@ export async function loadCachedCatalog(): Promise<Catalog | null> {
 // Sunucudan taze katalog. Değişmediyse null döner (gereksiz yeniden çizim olmasın).
 export async function refreshCatalog(): Promise<Catalog | null> {
   try {
-    const { data, error } = await supabase.rpc('get_catalog');
+    const { data, error } = await supabase.rpc('get_catalog', { p_v: 2 });
     if (error || !data) return null;
     const c = sanitizeCatalog(data);
     if (!c) return null;
@@ -172,8 +208,8 @@ export function isSensitiveActivity(id: string): boolean {
   return !!current?.activities.find((a) => a.id === id)?.sensitive;
 }
 
-// Bir aktivitenin tepkileri (sunucudaki reaction_scope ile aynı kural)
-export function reactionsFor(activityId: string): CatReaction[] {
+// Bir aktivitenin bütün tepkileri, saatten bağımsız (sunucudaki reaction_scope ile aynı kural)
+function allReactionsFor(activityId: string): CatReaction[] {
   if (!current) return [];
   const a = current.activities.find((x) => x.id === activityId);
   if (!a || a.sensitive) return [];
@@ -182,6 +218,38 @@ export function reactionsFor(activityId: string): CatReaction[] {
   return current.reactions.filter((r) => r.scope === (a.mood ? 'mood' : '*'));
 }
 
+// İstanbul saati ve günü (telefonun saat diliminden bağımsız)
+function istanbulNow(): { h: number; dow: number } {
+  const d = new Date(Date.now() + 3 * 3600 * 1000);
+  return { h: d.getUTCHours(), dow: d.getUTCDay() };
+}
+
+export function isTimedReaction(r: CatReaction): boolean {
+  return r.fromH !== null || r.dows !== null;
+}
+
+// Saati gelmiş mi: 23–4 gibi gece yarısını aşan aralıklar da olur
+export function reactionInTime(r: CatReaction): boolean {
+  const { h, dow } = istanbulNow();
+  if (r.dows && !r.dows.includes(dow)) return false;
+  if (r.fromH === null || r.toH === null) return true;
+  return r.fromH <= r.toH ? h >= r.fromH && h < r.toH : h >= r.fromH || h < r.toH;
+}
+
+// Tepki kutusunda gösterilecekler: şu an saati gelmiş olanlar (saatli olanlardan en fazla biri)
+export function reactionsFor(activityId: string, keep?: string | null): CatReaction[] {
+  const all = allReactionsFor(activityId);
+  let timed = 0;
+  return all.filter((r) => {
+    if (r.key === keep) return true;
+    if (!isTimedReaction(r)) return true;
+    if (!reactionInTime(r) || timed >= 1) return false;
+    timed++;
+    return true;
+  });
+}
+
+// Mesaj kutusu ve bildirimler için: saati geçmiş olsa da bul
 export function findReaction(activityId: string, key: string): CatReaction | null {
-  return reactionsFor(activityId).find((r) => r.key === key) ?? null;
+  return allReactionsFor(activityId).find((r) => r.key === key) ?? null;
 }

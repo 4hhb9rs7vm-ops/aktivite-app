@@ -48,6 +48,7 @@ import { fetchSelamSummary, SelamSummary } from '@/lib/selam';
 import { acceptNotifAsk, canAskNotif, noteNotifAsk } from '@/lib/notifAsk';
 import { hasNotificationPermission, scheduleResultNotification } from '@/lib/notifications';
 import { registerPushToken } from '@/lib/ask';
+import { getNotifyMode, setNotifyMode } from '@/lib/inbox';
 import { questionMessage, shareLink } from '@/lib/invite';
 import {
   fetchPredictionWeeks,
@@ -107,6 +108,19 @@ const TEXT = {
     askOk: "✓ 21:00'de haber vereceğiz",
     shareStory: 'Hikâyende paylaş',
     shareFriend: 'Arkadaşına gönder',
+    // 1.6.0b: gündüz sonucu yarım; yüzdeler 21:00'de
+    hideMajority: 'Şimdilik çoğunluktasın',
+    hideMinority: 'Şimdilik azınlıktasın',
+    hideMiddle: 'Başa baş gidiyor',
+    hideMajorityText: 'Şu ana kadar çoğunluk senin gibi düşünüyor 👀 Akşama kadar değişebilir.',
+    hideMinorityText: 'Şu ana kadar senin gibi düşünen az 🤔 Akşama kadar değişebilir.',
+    hideMiddleText: 'Cevaplar şu an birbirine çok yakın. Akşama kadar her şey değişebilir.',
+    lockedTitle: "🔒 Yüzdeler 21:00'de açılıyor",
+    lockedText: 'Tüm cevapların oranı, tahminin tuttu mu, öğrenciler ve çalışanlar ne dedi: hepsi akşam.',
+    // 1.6.0c: ilk gün paketi — izin kilitli kartın içinde
+    lockedAsk: 'Açılınca haber verelim mi?',
+    lockedAskSub: 'Sonucun ve sana gelen selamlar. Başka bir şey göndermeyiz. 23:00–08:00 sessiz.',
+    askSkip: 'Gerek yok, kendim bakarım',
   },
   en: {
     day: (n: number) => `Day ${n}/${SERIES_LENGTH}`,
@@ -138,6 +152,14 @@ const TEXT = {
     earlyTitle: 'The result is taking shape',
     earlyText: (o: string) => `Your answer: "${o}". Percentages open once enough people answer; check back later today.`,
     clubPreLive: "For now you're in the",
+    hideMajority: "You're with the majority for now",
+    hideMinority: "You're in the minority for now",
+    hideMiddle: "It's neck and neck",
+    hideMajorityText: 'So far most people think like you 👀 It can still change by tonight.',
+    hideMinorityText: 'So far few people think like you 🤔 It can still change by tonight.',
+    hideMiddleText: "Answers are very close right now. Anything can change by tonight.",
+    lockedTitle: '🔒 Percentages open at 21:00',
+    lockedText: 'All percentages, whether your guess was right, what students and workers said: all tonight.',
     clubPreEarly: 'Your club:',
     liveList: 'So far',
     finalAt: 'Final result at 9 PM',
@@ -149,6 +171,9 @@ const TEXT = {
     askOk: "✓ We'll let you know at 9 PM",
     shareStory: 'Share to Story',
     shareFriend: 'Send to a friend',
+    lockedAsk: 'Should we let you know when they open?',
+    lockedAskSub: "Your result and the hellos you got. Nothing else. Quiet 23:00–08:00.",
+    askSkip: "No need, I'll check",
   },
 };
 
@@ -175,6 +200,8 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
   const mode = data.mode ?? 'final';
   const live = mode !== 'final';
   const early = mode === 'early';
+  // 1.6.0b: gündüz (canlı) sonuçta yüzdeler gizli; yalnızca çoğunlukta mı azınlıkta mı. Tam sonuç 21:00'de.
+  const hidePct = live && !early;
   const hint = nextHint(question, lang);
   // 1.5.8: "senin grubun ne dedi" satırı (grupta en az 10 cevap varsa)
   const [group, setGroup] = useState<GroupLine | null>(null);
@@ -376,6 +403,10 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
       setAskNotif('ok');
       registerPushToken(true).catch(() => {});
       scheduleResultNotification(question.day_date, club);
+      // 1.6.0c: henüz seçim yapmadıysa Mesaj kutusu bildirimi "Günde 2" olarak açılır (Mesajlar'dan değiştirilebilir)
+      getNotifyMode()
+        .then((m) => (m === null ? setNotifyMode('limited') : null))
+        .catch(() => {});
     } else setAskNotif('no');
   }
 
@@ -420,7 +451,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
             dateLabel={dayLabel(question.day_date, lang)}
             club={club}
             option={myLabel}
-            pct={early ? null : myPct}
+            pct={early || hidePct ? null : myPct}
             live={live}
             lang={lang}
             tier={tier}
@@ -505,9 +536,15 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                           ? (lang as string) === 'tr'
                             ? 'Şu An’ın cevabı'
                             : "Everyone's answer"
-                          : tx[verdict]}
+                          : hidePct
+                            ? verdict === 'majority'
+                              ? tx.hideMajority
+                              : verdict === 'minority'
+                                ? tx.hideMinority
+                                : tx.hideMiddle
+                            : tx[verdict]}
                     </Text>
-                    {early ? null : (
+                    {early || hidePct ? null : (
                       <View style={styles.pctBadge}>
                         <Text style={styles.pctBadgeText}>%{myPct}</Text>
                       </View>
@@ -520,7 +557,13 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                       ? (lang as string) === 'tr'
                         ? `Çoğunluk "${myLabel}" dedi.`
                         : `Most people said "${myLabel}".`
-                      : verdictText}
+                      : hidePct
+                        ? verdict === 'majority'
+                          ? tx.hideMajorityText
+                          : verdict === 'minority'
+                            ? tx.hideMinorityText
+                            : tx.hideMiddleText
+                        : verdictText}
                   </Text>
                   {club ? (
                     <View style={styles.clubBox}>
@@ -550,7 +593,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                       {predOption ? tx.predLive(optionLabel(predOption, lang)) : tx.finalAt}
                     </Text>
                     <Text style={styles.predText}>{predOption ? tx.predLiveText(POINTS_HIT) : tx.noPredText}</Text>
-                    {askNotif === 'ask' ? (
+                    {hidePct ? null : askNotif === 'ask' ? (
                       <View style={styles.askRow}>
                         <Pressable onPress={onNotifYes} style={styles.askYes} accessibilityRole="button">
                           <Text style={styles.askYesText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
@@ -564,6 +607,34 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                     ) : askNotif === 'ok' ? (
                       <Text style={styles.askOk}>{tx.askOk}</Text>
                     ) : null}
+                  </Animated.View>
+                ) : null}
+
+                {/* 1.6.0b: gündüz yüzdeler kilitli */}
+                {hidePct ? (
+                  <Animated.View style={[styles.hintCard, askNotif === 'ask' && styles.lockAskCard, { opacity: listAnim }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.hintKicker}>{tx.lockedTitle}</Text>
+                      {askNotif === 'ask' ? (
+                        <>
+                          <Text style={styles.lockAskTitle}>{tx.lockedAsk}</Text>
+                          <Text style={styles.hintText}>{tx.lockedAskSub}</Text>
+                          <Pressable onPress={onNotifYes} style={styles.lockAskBtn} accessibilityRole="button">
+                            <Text style={styles.askYesText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+                              {tx.askYes}
+                            </Text>
+                          </Pressable>
+                          <Pressable onPress={onNotifNo} style={styles.lockAskSkip} accessibilityRole="button" hitSlop={8}>
+                            <Text style={styles.askNoText}>{tx.askSkip}</Text>
+                          </Pressable>
+                        </>
+                      ) : (
+                        <>
+                          <Text style={styles.hintText}>{tx.lockedText}</Text>
+                          {askNotif === 'ok' ? <Text style={styles.askOk}>{tx.askOk}</Text> : null}
+                        </>
+                      )}
+                    </View>
                   </Animated.View>
                 ) : null}
 
@@ -587,7 +658,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                   </Animated.View>
                 ) : null}
 
-                {group && groupOption ? (
+                {group && groupOption && !hidePct ? (
                   <Animated.View style={[styles.hintCard, { opacity: verdictAnim }]}>
                     <Text style={styles.groupPct}>%{group.pct}</Text>
                     <View style={{ flex: 1 }}>
@@ -597,8 +668,8 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                   </Animated.View>
                 ) : null}
 
-                {/* 1.5.6: yarının sorusundan ipucu (yalnızca bugünün sonucunda; soru açık edilmez) */}
-                {hint && !isYesterday && !live ? (
+                {/* 1.5.6: yarının sorusundan ipucu. 1.6.0b: "şu ana kadar" sonucunda da (yeni gelenlerin çoğu yalnızca onu görüyor) */}
+                {hint && !isYesterday ? (
                   <Animated.View style={[styles.hintCard, { opacity: verdictAnim }]}>
                     <Text style={styles.hintEmoji}>👀</Text>
                     <View style={{ flex: 1 }}>
@@ -632,7 +703,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                 )}
 
                 {/* 3) Tüm cevaplar en altta (oran henüz yoksa hiç gösterilmez) */}
-                {early ? null : (
+                {early || hidePct ? null : (
                 <Animated.View style={[styles.listBox, { opacity: listAnim }]}>
                   <View style={styles.listHead}>
                     <Text style={styles.listTitle}>{live ? tx.liveList : tx.allAnswers}</Text>
@@ -684,6 +755,10 @@ const styles = StyleSheet.create({
   askNo: { paddingVertical: 11, paddingHorizontal: 10 },
   askNoText: { fontFamily: F.bold, fontSize: 13.5, color: 'rgba(255,255,255,0.75)' },
   askOk: { fontFamily: F.bold, fontSize: 13.5, color: '#ffffff', marginTop: 8 },
+  lockAskCard: { borderColor: AMBER, borderWidth: 1.5 },
+  lockAskTitle: { fontFamily: F.bold, fontSize: 18, lineHeight: 24, color: '#ffffff', marginTop: 4 },
+  lockAskBtn: { backgroundColor: AMBER, borderRadius: 14, paddingVertical: 11, paddingHorizontal: 10, alignItems: 'center', marginTop: 12 },
+  lockAskSkip: { alignSelf: 'center', paddingVertical: 9, paddingHorizontal: 10, marginTop: 2 },
   friendBtn: {
     marginTop: 8,
     flexDirection: 'row',

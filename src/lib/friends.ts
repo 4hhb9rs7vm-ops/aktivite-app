@@ -24,7 +24,42 @@ export type Friend = {
   activityId: string | null; // şu anki anı (yoksa null)
   moodHidden: boolean; // ruh hali seçmiş ama paylaşmıyor
   startedAt: string | null;
+  occupation: FriendOcc | null; // 1.6.1: arkadaşlarına görünen meslek (eski "Öğrenci" seçimi gösterilmez)
+  via: string | null; // 1.6.1: selamlaşarak tanıştıysanız o anın aktivitesi
+  since: string | null; // arkadaşlığın kurulduğu an
 };
+
+// 1.6.1: Selamlaştığın kişiyle arkadaşlık. İki taraf da habersiz "evet" derse arkadaş olunur.
+export type FriendOcc = 'uni' | 'worker' | 'both' | 'home' | 'student';
+export const FRIEND_OCCS: { id: Exclude<FriendOcc, 'student'>; tr: string; en: string }[] = [
+  { id: 'uni', tr: 'Üniversite öğrencisi', en: 'University student' },
+  { id: 'worker', tr: 'Çalışan', en: 'Working' },
+  { id: 'both', tr: 'Çalışan öğrenci', en: 'Working student' },
+  { id: 'home', tr: 'Evde', en: 'At home' },
+];
+export const FRIEND_AGES = ['18-24', '25-34', '35-44', '45-54', '55+'] as const;
+export function friendOccLabel(o: FriendOcc | null, lang: string): string | null {
+  const x = FRIEND_OCCS.find((f) => f.id === o);
+  return x ? (lang === 'tr' ? x.tr : x.en) : null;
+}
+export type MyFriendProfile = { name: string | null; age: string | null; occ: FriendOcc | null; ready: boolean; hidden: boolean };
+export type OfferState = 'ask' | 'waiting' | 'skipped' | 'friends';
+export type ProfileError = 'name_length' | 'name_letters' | 'name_blocked' | 'name_taken' | 'age' | 'occ' | 'adult' | 'network';
+export type OfferResult =
+  | { ok: true; matched: true; name: string }
+  | { ok: true; matched: false }
+  | { ok: false; error: 'profile' | 'limit' | 'limit_me' | 'already' | 'sensitive' | 'not_found' | 'network' };
+
+// Telefonda: ad kuralına uyuyor mu (sunucudaki kuralın kısa hali; asıl kontrol sunucuda)
+export function nameLooksOk(name: string): boolean {
+  const v = name.trim().replace(/\s+/g, ' ');
+  const n = [...v].length;
+  if (n < 3 || n > 9) return false;
+  if (/[0-9!-\/:-@\[-`{-~]/.test(v)) return false;
+  // Harf sayısının (en az 3) asıl kontrolü sunucuda; burada büyük/küçük harfi olanları sayarız
+  const letters = [...v].filter((ch) => ch.toLowerCase() !== ch.toUpperCase()).length;
+  return letters >= 3 || letters === 0;
+}
 
 export type PairError = 'expired' | 'self' | 'already' | 'limit_me' | 'limit_them' | 'no_profile' | 'invalid' | 'network';
 export type ReportReason = 'name' | 'harassment' | 'other';
@@ -133,7 +168,65 @@ export async function getFriends(): Promise<Friend[]> {
     activityId: r.activity_id ?? null,
     moodHidden: !!r.mood_hidden,
     startedAt: r.started_at ?? null,
+    occupation: (['uni', 'worker', 'both', 'home'] as string[]).includes(r.occupation) ? r.occupation : null,
+    via: typeof r.via_activity === 'string' ? r.via_activity : null,
+    since: typeof r.since === 'string' ? r.since : null,
   }));
+}
+
+// ---- 1.6.1: Selamlaştığın kişiyle arkadaşlık ----
+export async function getMyFriendProfile(): Promise<MyFriendProfile | null> {
+  try {
+    const r = await rpc<any>('get_my_friend_profile');
+    return {
+      name: typeof r?.name === 'string' ? r.name : null,
+      age: typeof r?.age === 'string' ? r.age : null,
+      occ: typeof r?.occ === 'string' ? (r.occ as FriendOcc) : null,
+      ready: r?.ready === true,
+      hidden: r?.hidden === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveFriendProfile(name: string, age: string, occ: FriendOcc): Promise<{ ok: true } | { error: ProfileError }> {
+  try {
+    const r = await rpc<{ ok?: boolean; error?: ProfileError }>('set_friend_profile2', {
+      p_name: name.trim().replace(/\s+/g, ' '),
+      p_age: age,
+      p_occ: occ,
+      p_adult: true,
+    });
+    if (r?.ok) {
+      await AsyncStorage.setItem(FRIENDS_SETUP_KEY, '1').catch(() => {});
+      return { ok: true };
+    }
+    return { error: r?.error ?? 'network' };
+  } catch {
+    return { error: 'network' };
+  }
+}
+
+export async function friendOfferStates(ids: number[]): Promise<Record<number, OfferState>> {
+  const out: Record<number, OfferState> = {};
+  if (!ids.length) return out;
+  try {
+    const rows = await rpc<{ event_id: number; state: OfferState }[]>('friend_offer_state', { p_ids: ids });
+    for (const r of rows ?? []) out[Number(r.event_id)] = r.state;
+  } catch {}
+  return out;
+}
+
+export async function offerFriend(eventId: number, yes: boolean): Promise<OfferResult> {
+  try {
+    const r = await rpc<any>('offer_friend', { p_event: eventId, p_yes: yes });
+    if (r?.ok && r.matched) return { ok: true, matched: true, name: String(r.name ?? '') };
+    if (r?.ok) return { ok: true, matched: false };
+    return { ok: false, error: r?.error ?? 'network' };
+  } catch {
+    return { ok: false, error: 'network' };
+  }
 }
 
 export async function removeFriend(id: string): Promise<void> {

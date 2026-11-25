@@ -329,7 +329,46 @@ export function ResultExtraCard({
   if (age && ageToday?.rows && ageToday.rows.length) {
     const top = ageToday.rows[0];
     const own = ageToday.scope === 'age';
-    const kicker = own ? (T ? `${age} YAŞ · BUGÜN` : `AGE ${age} · TODAY`) : T ? 'BUGÜN HERKES' : 'EVERYONE TODAY';
+    const win = ageToday.window;
+    const when = T
+      ? win === '3h'
+        ? 'SON 3 SAAT'
+        : win === 'hours7'
+          ? 'BU SAATLERDE'
+          : 'BUGÜN'
+      : win === '3h'
+        ? 'LAST 3 HOURS'
+        : win === 'hours7'
+          ? 'AT THIS HOUR'
+          : 'TODAY';
+    const kicker = own ? (T ? `${age} YAŞ · ${when}` : `AGE ${age} · ${when}`) : T ? `${when} · HERKES` : `EVERYONE · ${when}`;
+    const sheetTitle =
+      win === 'day'
+        ? own
+          ? T
+            ? `${age} yaş bugün ne yaptı?`
+            : `What did age ${age} do today?`
+          : T
+            ? 'Bugün herkes ne yaptı?'
+            : 'What did everyone do today?'
+        : own
+          ? T
+            ? `${age} yaş bu saatlerde ne yapıyor?`
+            : `What is age ${age} doing around now?`
+          : T
+            ? 'Bu saatlerde herkes ne yapıyor?'
+            : 'What is everyone doing around now?';
+    const sheetNote = T
+      ? win === '3h'
+        ? 'Son 3 saatin seçimleri'
+        : win === 'hours7'
+          ? 'Son 7 günün bu saatleri'
+          : 'Günün toplamı'
+      : win === '3h'
+        ? 'Picks from the last 3 hours'
+        : win === 'hours7'
+          ? 'This time of day, last 7 days'
+          : "Today's total";
     return (
       <>
         <SummaryCard
@@ -340,12 +379,10 @@ export function ResultExtraCard({
         />
         <BarsSheet
           visible={sheet === 'age'}
-          title={own ? (T ? `${age} yaş bugün ne yaptı?` : `What did age ${age} do today?`) : T ? 'Bugün herkes ne yaptı?' : 'What did everyone do today?'}
+          title={sheetTitle}
           note={
             own
-              ? T
-                ? `Günün toplamı · ${ageToday.people} kişi`
-                : `Today's total · ${ageToday.people} people`
+              ? sheetNote
               : T
                 ? 'Yaş grubunda henüz yeterli kişi yok; grubun büyüdükçe burası sana özel olacak.'
                 : 'Not enough people in your age group yet; this becomes yours as the group grows.'

@@ -1,82 +1,227 @@
-// 1.6.0: Mesaj kutusu sekmesi (Rozetler sekmesinin yerinde).
-// Üstte "İlk günden beri" özeti ve rozetler; altında son 30 gün, günlere ve aktivitelere göre:
-// bana sorulan soru (tek cevap herkese gider), bana bırakılan tepkiler (yalnızca emoji), benim sorum ve cevapların oranı,
-// selam ve o gün kazanılan rozet. Kişi sayısı gösterilmez.
+// 1.6.0b: Mesaj kutusu v2. Her şey bir an: saat + o an ne yaptığın.
+// Karşıda kimliği olmayan ama karakteri olan "biri" var (kendi seçtiği durum ve alt cevap).
+// Bana bırakılan her tepki ayrı kart, tek dokunuşla karşılık alır; karşılık gönderene geri düşer.
+// Aynı soru birden fazla geldiyse tek kart (üst üste binmiş görünür, sayı yazmaz), tek cevap hepsine gider.
+// Bugün açık; eski günler katlı. "İlk günden beri" özeti en altta. Kişi sayısı gösterilmez.
+// 1.6.0c: Şu An'dan hoş geldin mesajı, karşılığa kapanış, cevapladığın soruya diğer cevaplar, akşam özeti.
+// 1.6.1: Karşılıklı tepkileşmeden sonra "arkadaş olmak ister misin?" (iki taraf da habersiz evet derse arkadaş olunur)
+//        ve dünkü planın sonucu ("Planın").
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as Haptics from 'expo-haptics';
 
-import { activityName, type Lang } from '@/lib/i18n';
+import { activityName as _activityName, type Lang } from '@/lib/i18n';
 import { dayLabel, istanbulToday, istanbulYesterday } from '@/lib/dailyQuestion';
-import { BADGE_BY_ID, badgeName, getEarnedBadges, onBadgesChanged, type BadgeId } from '@/lib/badges';
-import { receivedSelamTotal } from '@/lib/selam';
-import { findReaction, type CatOption } from '@/lib/catalog';
+import { BADGE_BY_ID, badgeName, checkBadges, getEarnedBadges, onBadgesChanged, type BadgeId } from '@/lib/badges';
+import { fetchSelamLive, hasSentSelam, receivedSelamTotal, sendSelam } from '@/lib/selam';
+import { track } from '@/lib/analytics';
+import { findReaction, type CatOption, type CatReaction } from '@/lib/catalog';
+import { replyReaction } from '@/lib/reactions';
 import {
-  fetchInbox,
+  clockOf,
+  fetchInbox2,
   fetchTotals,
+  inboxSeenAt,
   markInboxSeen,
-  onInboxChanged,
+  markInboxSeenAt,
+  momentLabel,
   replyGroup,
-  type InboxDay,
+  tagLabels,
+  getNotifyMode,
+  setNotifyMode,
+  closeReaction,
+  CLOSE_EMOJI,
+  inboxEverOpened,
+  markWelcomeDone,
+  welcomeDone,
+  type CloseKey,
+  type InboxSummary,
+  type Tags,
+  type NotifyMode,
+  type InboxDay2,
+  type InboxPlan,
+  type InboxItem,
   type Totals,
 } from '@/lib/inbox';
 import { BadgesTab } from '@/components/BadgesTab';
+import { requestNotificationPermission } from '@/lib/notifications';
+import { registerPushToken } from '@/lib/ask';
+import { friendOfferStates, offerFriend, type OfferState } from '@/lib/friends';
+import { FriendProfileSheet } from '@/components/FriendProfileSheet';
+import { planByKey } from '@/lib/plan';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
 const PEACH = '#F4B88A';
 const BRAND = '#4F46E5';
+const PINK = '#E5487A';
+const GREEN = '#1E8E5A';
 const BG = '#F6F7FB';
 
 const TEXT = {
   tr: {
     title: 'Mesaj kutusu',
+    sub: 'Aynı anda aynı şeyi yapanlardan',
     since: 'İLK GÜNDEN BERİ',
     days: (n: number) => (n <= 1 ? 'Bugün geldin' : `${n} gündür buradasın`),
     selam: 'selam',
     react: 'tepki',
     badges: 'rozet',
-    today: 'Bugün',
-    yesterday: 'Dün',
-    askThem: 'sana soruyorlar',
-    answered: 'Cevapladın:',
-    yourQ: 'Senin sorun',
-    waiting: 'Cevap bekleniyor…',
-    selamGot: '👋 Selam geldi',
+    today: 'BUGÜN',
+    yesterday: 'DÜN',
+    gotPre: 'Aynı anı seçen biri sana ',
+    gotPost: ' bıraktı.',
+    askOne: 'Aynı anı seçen biri soruyor: ',
+    askMany: 'Aynı anı seçenler soruyor: ',
+    backTag: 'KARŞILIK',
+    backPre: 'Bıraktığın ',
+    backMid: ' birine ulaştı. Sana ',
+    backPost: ' dedi.',
+    minePre: 'Sorduğun ',
+    minePost: ' sorusuna cevaplar:',
+    mineWait: ' sorusuna cevap bekleniyor…',
+    someone: 'biri',
+    andMore: 'Daha fazla cevap geldi',
+    doneGot: '✓ Karşılığın ona ulaştı',
+    doneAsk: '✓ Cevabın soranlara gitti',
+    selamGot: '👋 Aynı anı seçenlerden selam aldın',
+    selamBack: '👋 Sen de selam ver',
+    selamSent: '✓ Selamın gitti',
     newBadge: (n: string) => `🏅 Yeni rozet: ${n}`,
+    fold: 'Dün ve öncesi',
     older: 'Daha eski günler',
     emptyTitle: 'Henüz bir şey gelmedi',
     emptyBody: 'Bir an seç, aynı şeyi yapanlara selam ya da tepki bırak. Gelenler ve sorularının cevapları buraya düşer.',
     emptyBtn: 'Ne yapıyorsun? →',
-    fromSame: 'aynı anı seçenlerden',
     error: 'Bağlantı yok, biraz sonra tekrar dene.',
+    nAsk: 'Sana soru ya da tepki gelince haber verelim mi?',
+    nSub: '23:00–08:00 arası sessiz. İstediğin zaman değiştirebilirsin.',
+    nInstant: '🔔 Anlık',
+    nLimited: 'Günde 2',
+    nOff: 'Hayır',
+    nDone: { instant: '✓ Tamam, bir şey gelince hemen haber vereceğiz.', limited: '✓ Tamam, günde en fazla 2 kez haber vereceğiz.', off: '✓ Tamam, bildirim göndermeyeceğiz.' } as Record<string, string>,
+    nDenied: 'Bildirim izni kapalı. Telefonun ayarlarından Şu An bildirimlerini açınca gelmeye başlar.',
+    nRow: (m: string) => `🔔 Bildirimler: ${m}`,
+    nNames: { instant: 'Anlık', limited: 'Günde en fazla 2', off: 'Kapalı' } as Record<string, string>,
+    nChange: 'Değiştir',
+    // 1.6.0c
+    othersKicker: 'BAŞKALARI NE DEDİ',
+    othersWait: 'Başkaları cevap verince burada görünür.',
+    closedGot: (e: string) => `O da sana ${e} gönderdi`,
+    closedBack: (e: string) => `✓ Sen de ${e} gönderdin`,
+    sumKicker: '🌙 GÜNÜN ÖZETİ',
+    sumText: (a: string) => `"${a}" diyenler birbirine en çok `,
+    sumPost: ' bıraktı.',
+    sumSub: 'Yarın yine aynı anda buluşalım.',
+    wFrom: "ŞU AN'DAN",
+    wTitle: 'Hoş geldin! 👋 Anını seçtiğinde, seninle aynı anı seçenlerden gelenleri burada görürsün',
+    wLines: ['👋 Selamlar', '💬 Tepkiler ve karşılıkları', '❓ Sorduğun soruların cevapları', "🔓 Yüzdeler her akşam 21:00'de açılır."],
+    wPick: 'Anımı seç',
+    wOk: 'Tamam, anladım',
+    // 1.6.1
+    fAsk: '🤝 Bu kişiyle arkadaş olmak ister misin?',
+    fAskSub: 'O da evet derse arkadaş olursunuz. Sen sormadıkça ona bir şey gitmez.',
+    fYes: 'Evet, arkadaş olalım',
+    fNo: 'Şimdi değil',
+    fWait: '⏳ Arkadaşlık teklifin hazır',
+    fWaitSub: 'O da evet derse ikinize de haber vereceğiz. Hayır derse kimse bir şey öğrenmez.',
+    fFriends: '🤝 Artık arkadaşsınız',
+    fMatched: (n: string) => `🎉 ${n} ile artık arkadaşsınız. Arkadaşlar sekmesinde onu görebilirsin.`,
+    fLimit: 'Bugünlük 5 arkadaşlık teklifin doldu. Yarın yine sorabilirsin.',
+    fLimitMe: 'Arkadaş listen dolu (50 kişi).',
+    fErr: 'Bağlantı yok, biraz sonra tekrar dene.',
+    pKicker: 'DÜN AKŞAM · PLANIN',
+    pDid: (p: string) => `${p} planın vardı ve `,
+    pDidB: 'yaptın 🎯',
+    pNot: (p: string) => `${p} planın vardı, `,
+    pNotB: 'bu sefer olmadı 😅',
+    pPctDid: (pct: number) => `Bu planı yapanların %${pct}'i gerçekten yaptı.`,
+    pPctNot: (pct: number) => `Bu planı yapanların %${pct}'i yaptı. Yalnız değilsin.`,
+    pStreak: (n: number) => `🔥 ${n} gündür planına uyuyorsun`,
   },
   en: {
     title: 'Inbox',
+    sub: 'From people doing the same thing at the same time',
     since: 'SINCE DAY ONE',
     days: (n: number) => (n <= 1 ? 'You joined today' : `Here for ${n} days`),
     selam: 'hellos',
     react: 'reactions',
     badges: 'badges',
-    today: 'Today',
-    yesterday: 'Yesterday',
-    askThem: 'they ask you',
-    answered: 'You answered:',
-    yourQ: 'Your question',
-    waiting: 'Waiting for answers…',
-    selamGot: '👋 You got hellos',
+    today: 'TODAY',
+    yesterday: 'YESTERDAY',
+    gotPre: 'Someone in the same moment left you ',
+    gotPost: '.',
+    askOne: 'Someone in the same moment asks: ',
+    askMany: 'People in the same moment ask: ',
+    backTag: 'REPLY',
+    backPre: 'Your ',
+    backMid: ' reached someone. They said ',
+    backPost: '.',
+    minePre: 'Your question ',
+    minePost: ' got answers:',
+    mineWait: ' is waiting for answers…',
+    someone: 'someone',
+    andMore: 'More answers came in',
+    doneGot: '✓ Your reply reached them',
+    doneAsk: '✓ Your answer went to everyone who asked',
+    selamGot: '👋 You got hellos from people in the same moment',
+    selamBack: '👋 Say hello back',
+    selamSent: '✓ Hello sent',
     newBadge: (n: string) => `🏅 New badge: ${n}`,
+    fold: 'Yesterday and before',
     older: 'Older days',
     emptyTitle: 'Nothing here yet',
     emptyBody: 'Pick a moment and leave a hello or a reaction for people doing the same. What you get lands here.',
     emptyBtn: 'What are you doing? →',
-    fromSame: 'from people in the same moment',
     error: 'No connection, try again a bit later.',
+    nAsk: 'Should we let you know when you get a question or a reaction?',
+    nSub: 'Quiet 23:00–08:00. You can change it any time.',
+    nInstant: '🔔 Right away',
+    nLimited: '2 a day',
+    nOff: 'No',
+    nDone: { instant: '✓ Done, we\'ll let you know right away.', limited: '✓ Done, at most twice a day.', off: '✓ Done, no notifications.' } as Record<string, string>,
+    nDenied: 'Notifications are off. Turn them on for Şu An in your phone settings.',
+    nRow: (m: string) => `🔔 Notifications: ${m}`,
+    nNames: { instant: 'Right away', limited: 'At most 2 a day', off: 'Off' } as Record<string, string>,
+    nChange: 'Change',
+    othersKicker: 'WHAT OTHERS SAID',
+    othersWait: 'Other answers will show up here.',
+    closedGot: (e: string) => `They sent you ${e} too`,
+    closedBack: (e: string) => `✓ You sent ${e}`,
+    sumKicker: '🌙 TODAY IN SHORT',
+    sumText: (a: string) => `People "${a}" left each other `,
+    sumPost: ' the most.',
+    sumSub: 'See you in the same moment tomorrow.',
+    wFrom: 'FROM ŞU AN',
+    wTitle: 'Welcome! 👋 When you pick your moment, what people in the same moment send you lands here',
+    wLines: ['👋 Hellos', '💬 Reactions and replies', '❓ Answers to your questions', '🔓 Percentages open every night at 9 PM.'],
+    wPick: 'Pick my moment',
+    wOk: 'Got it',
+    fAsk: '🤝 Want to be friends with this person?',
+    fAskSub: 'If they say yes too, you become friends. Nothing is sent to them unless they say yes.',
+    fYes: 'Yes, let’s be friends',
+    fNo: 'Not now',
+    fWait: '⏳ Your friend offer is ready',
+    fWaitSub: 'If they say yes too, we’ll tell you both. If not, nobody finds out.',
+    fFriends: '🤝 You’re friends now',
+    fMatched: (n: string) => `🎉 You and ${n} are friends now. See them in Friends.`,
+    fLimit: 'You’ve used today’s 5 friend offers. Try again tomorrow.',
+    fLimitMe: 'Your friend list is full (50).',
+    fErr: 'No connection, try again a bit later.',
+    pKicker: 'LAST NIGHT · YOUR PLAN',
+    pDid: (p: string) => `You planned ${p} and `,
+    pDidB: 'you did it 🎯',
+    pNot: (p: string) => `You planned ${p}, `,
+    pNotB: 'not this time 😅',
+    pPctDid: (pct: number) => `${pct}% of people with this plan actually did it.`,
+    pPctNot: (pct: number) => `${pct}% of people with this plan did it. You’re not alone.`,
+    pStreak: (n: number) => `🔥 ${n} days in a row on plan`,
   },
 };
 
 const label = (o: { tr: string; en: string }, lang: Lang) => ((lang as string) === 'tr' ? o.tr : o.en);
+const rx = (r: CatReaction, lang: Lang) => `${r.emoji} ${label(r, lang)}`;
 
 type Props = {
   lang: Lang;
@@ -89,7 +234,7 @@ type Props = {
 
 export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, onOpenPolls }: Props) {
   const tx = (lang as string) === 'tr' ? TEXT.tr : TEXT.en;
-  const [days, setDays] = useState<InboxDay[] | null>(null);
+  const [days, setDays] = useState<InboxDay2[] | null>(null);
   const [more, setMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -98,19 +243,54 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
   const [earned, setEarned] = useState<Record<string, string>>({});
   const [badgesOpen, setBadgesOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [unfolded, setUnfolded] = useState(false);
+  const [seenAt, setSeenAt] = useState<string | null>(null);
+  // 1.6.0b: isteğe bağlı bildirim. undefined: bilinmiyor (bağlantı yok), null: henüz seçmedi
+  const [nMode, setNMode] = useState<NotifyMode | null | undefined>(undefined);
+  const [nAsking, setNAsking] = useState(false);
+  const [nDenied, setNDenied] = useState(false);
+  const [nBusy, setNBusy] = useState(false);
+  // 1.6.0b: bugün selam verenlere sen de selam ver (henüz selam göndermediğin anlara)
+  const [selamPending, setSelamPending] = useState<string[]>([]);
+  const [selamBusy, setSelamBusy] = useState(false);
+  const [selamDone, setSelamDone] = useState(false);
+  const [nJust, setNJust] = useState<NotifyMode | null>(null); // seçimden hemen sonra kısa onay
+  // 1.6.0c: Şu An'dan hoş geldin mesajı. everOpened: bu açılıştan önce Mesaj kutusu hiç açılmış mı
+  const [wDone, setWDone] = useState(true);
+  const [everOpened, setEverOpened] = useState(true);
+  // 1.6.1: arkadaşlık teklifi durumları (karşılıklı tepkileşilen kartlar için), profil adımı
+  const [offers, setOffers] = useState<Record<number, OfferState>>({});
+  const [offerMsg, setOfferMsg] = useState<Record<number, string>>({});
+  const [profileFor, setProfileFor] = useState<number | null>(null);
+  const [matched, setMatched] = useState<string | null>(null);
   const alive = useRef(true);
+  const firstLoad = useRef(true);
 
   const load = useCallback(async () => {
-    const [page, t, sel, e] = await Promise.all([fetchInbox(), fetchTotals(), receivedSelamTotal(), getEarnedBadges()]);
+    const [page, t, sel, e, prevSeen, opened, wd] = await Promise.all([
+      fetchInbox2(),
+      fetchTotals(),
+      receivedSelamTotal(),
+      getEarnedBadges(),
+      firstLoad.current ? inboxSeenAt() : Promise.resolve(undefined),
+      firstLoad.current ? inboxEverOpened() : Promise.resolve(undefined),
+      welcomeDone(),
+    ]);
     if (!alive.current) return;
+    if (opened !== undefined) setEverOpened(opened);
+    setWDone(wd);
+    if (prevSeen !== undefined) setSeenAt(prevSeen);
     setEarned(e);
     setLocalSelam(sel);
     if (t) setTotals(t);
     if (page) {
+      firstLoad.current = false;
       setDays(page.days);
+      loadOffers(page.days);
       setMore(page.more);
       setFailed(false);
       markInboxSeen().catch(() => {});
+      markInboxSeenAt().catch(() => {});
     } else {
       setDays((d) => d ?? []);
       setFailed(true);
@@ -120,8 +300,15 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
   useEffect(() => {
     alive.current = true;
     load();
-    const off1 = onInboxChanged(() => {});
-    const off2 = onBadgesChanged(() => {
+    getNotifyMode().then((m) => alive.current && setNMode(m)).catch(() => {});
+    (async () => {
+      const live = await fetchSelamLive().catch(() => null);
+      if (!live) return;
+      const pending: string[] = [];
+      for (const r of live.byActivity) if (!(await hasSentSelam(r.id))) pending.push(r.id);
+      if (alive.current) setSelamPending(pending);
+    })();
+    const off = onBadgesChanged(() => {
       getEarnedBadges()
         .then((e) => alive.current && setEarned(e))
         .catch(() => {});
@@ -131,45 +318,147 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
     });
     return () => {
       alive.current = false;
-      off1();
-      off2();
+      off();
       sub.remove();
     };
   }, [load]);
 
+  // Son 2 günün karşılıklı kartları: bana gelene karşılık verdiklerim ve benimkine karşılık gelenler
+  async function loadOffers(ds: InboxDay2[]) {
+    const ids: number[] = [];
+    for (const d of ds.slice(0, 3))
+      for (const i of d.items) if ((i.t === 'got' && i.reply) || i.t === 'back') ids.push(i.id);
+    if (!ids.length) return;
+    const st = await friendOfferStates(ids);
+    if (alive.current) setOffers((o) => ({ ...o, ...st }));
+  }
+
+  async function answerOffer(id: number, yes: boolean) {
+    const bid = `f${id}`;
+    if (busy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setBusy(bid);
+    const r = await offerFriend(id, yes);
+    setBusy(null);
+    if (!alive.current) return;
+    if (r.ok) {
+      if (r.matched) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        setMatched(r.name);
+      }
+      setOffers((o) => ({ ...o, [id]: !yes ? 'skipped' : r.matched ? 'friends' : 'waiting' }));
+      return;
+    }
+    if (r.error === 'profile') {
+      setProfileFor(id);
+      return;
+    }
+    if (r.error === 'already') {
+      setOffers((o) => ({ ...o, [id]: 'friends' }));
+      return;
+    }
+    setOfferMsg((m) => ({ ...m, [id]: r.error === 'limit' ? tx.fLimit : r.error === 'limit_me' ? tx.fLimitMe : tx.fErr }));
+  }
+
   async function loadOlder() {
     if (!days || !days.length || loadingMore) return;
     setLoadingMore(true);
-    const page = await fetchInbox(days[days.length - 1].day);
+    const page = await fetchInbox2(days[days.length - 1].day);
     setLoadingMore(false);
     if (!alive.current || !page) return;
     setDays([...days, ...page.days]);
     setMore(page.more);
   }
 
-  async function answer(day: string, activity: string, key: string, reply: string) {
-    const id = `${day}:${activity}:${key}`;
+  // Tek tepkiye karşılık
+  async function answerGot(day: string, id: number, reply: string) {
+    const bid = `g${id}`;
     if (busy) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setBusy(id);
+    setBusy(bid);
+    const ok = await replyReaction(id, reply);
+    setBusy(null);
+    if (!ok || !alive.current) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    patch(day, (i) => (i.t === 'got' && i.id === id ? { ...i, reply } : i));
+  }
+
+  // Aynı soruya tek cevap: o gün o aktivitede gelen aynı sorunun hepsine
+  async function answerAsk(day: string, activity: string, key: string, reply: string) {
+    const bid = `a${day}:${activity}:${key}`;
+    if (busy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setBusy(bid);
     const ok = await replyGroup(day, activity, key, reply);
     setBusy(null);
     if (!ok || !alive.current) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    setDays((ds) =>
-      (ds ?? []).map((d) =>
-        d.day !== day
-          ? d
-          : {
-              ...d,
-              cards: d.cards.map((c) =>
-                c.activity !== activity
-                  ? c
-                  : { ...c, asks: c.asks.map((a) => (a.key === key ? { ...a, reply, pending: false } : a)) }
-              ),
-            }
-      )
-    );
+    patch(day, (i) => (i.t === 'ask' && i.activity === activity && i.key === key ? { ...i, reply, pending: false } : i));
+  }
+
+  // 1.6.0c: karşılığa kapanış (🙌 · 😄 · 🤝), bir kez
+  async function sendClose(day: string, id: number, close: CloseKey) {
+    const bid = `c${id}`;
+    if (busy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setBusy(bid);
+    const ok = await closeReaction(id, close);
+    setBusy(null);
+    if (!ok || !alive.current) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    patch(day, (i) => (i.t === 'back' && i.id === id ? { ...i, close } : i));
+  }
+
+  function closeWelcome() {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setWDone(true);
+    markWelcomeDone().catch(() => {});
+  }
+
+  async function selamBack() {
+    if (selamBusy || !selamPending.length) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setSelamBusy(true);
+    let sent = false;
+    for (const id of selamPending) {
+      if (await sendSelam(id)) {
+        sent = true;
+        track('selam_sent', { id, reply: true });
+      }
+    }
+    if (!alive.current) return;
+    setSelamBusy(false);
+    setSelamPending([]);
+    if (sent) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setSelamDone(true);
+      checkBadges().catch(() => {});
+    }
+  }
+
+  async function chooseNotify(mode: NotifyMode) {
+    if (nBusy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setNBusy(true);
+    let denied = false;
+    if (mode !== 'off') {
+      const ok = await requestNotificationPermission().catch(() => false);
+      if (ok) await registerPushToken(true).catch(() => {});
+      else denied = true;
+    }
+    const saved = await setNotifyMode(mode);
+    if (!alive.current) return;
+    setNBusy(false);
+    if (!saved) return;
+    setNMode(mode);
+    setNAsking(false);
+    setNDenied(denied);
+    setNJust(mode);
+    setTimeout(() => alive.current && setNJust(null), 5000);
+  }
+
+  function patch(day: string, fn: (i: InboxItem) => InboxItem) {
+    setDays((ds) => (ds ?? []).map((d) => (d.day !== day ? d : { ...d, items: d.items.map(fn) })));
   }
 
   if (badgesOpen && showBadges) {
@@ -196,11 +485,14 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
     if (!BADGE_BY_ID[id as BadgeId] || d < floor || d > today) continue;
     (badgeDays[d] = badgeDays[d] ?? []).push(id as BadgeId);
   }
-  const feed: InboxDay[] = [...(days ?? [])];
+  const feed: InboxDay2[] = [...(days ?? [])];
   for (const d of Object.keys(badgeDays)) {
-    if (!feed.find((x) => x.day === d)) feed.push({ day: d, selam: false, cards: [] });
+    if (!feed.find((x) => x.day === d)) feed.push({ day: d, selam: false, summary: null, plan: null, items: [] });
   }
   feed.sort((a, b) => (a.day < b.day ? 1 : -1));
+  // İlk gün açık, gerisi "Dün ve öncesi" altında katlı
+  const shown = unfolded ? feed : feed.slice(0, 1);
+  const folded = !unfolded && feed.length > 1;
 
   const badgeCount = Object.keys(earned).filter((k) => BADGE_BY_ID[k as BadgeId]).length;
   const selamTotal = Math.max(localSelam, totals?.selamGot ?? 0);
@@ -211,6 +503,280 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
   if ((totals?.reactGot ?? 0) > 0) boxes.push({ n: totals!.reactGot, label: `💬 ${tx.react}` });
   if (showBadges && badgeCount > 0) boxes.push({ n: badgeCount, label: `🏅 ${tx.badges} ›`, onPress: () => setBadgesOpen(true) });
 
+  const isNew = (at: string) => !!seenAt && at > seenAt;
+  const showWelcome = !wDone && ((!!firstDay && daysHere <= 3) || !everOpened);
+  const activityLabel = (id: string) => _activityName(id, lang);
+
+  function Tags({ list }: { list: string[] }) {
+    if (!list.length) return null;
+    return (
+      <View style={styles.tags}>
+        {list.map((t) => (
+          <Text key={t} style={styles.tag}>
+            {t}
+          </Text>
+        ))}
+      </View>
+    );
+  }
+
+  function Chips({ options, chosen, id, onPick }: { options: CatOption[]; chosen: string | null; id: string; onPick: (k: string) => void }) {
+    const list = chosen ? options.filter((o) => o.key === chosen) : options;
+    if (!list.length) return null;
+    return (
+      <View style={styles.chips}>
+        {list.map((o) => (
+          <Pressable
+            key={o.key}
+            onPress={() => onPick(o.key)}
+            disabled={!!chosen || busy !== null}
+            style={({ pressed }) => [styles.chip, chosen ? styles.chipOn : null, pressed && !chosen ? { opacity: 0.8 } : null]}
+            accessibilityRole="button"
+          >
+            {busy === id ? <ActivityIndicator size="small" color={NAVY} /> : <Text style={styles.chipText}>{label(o, lang)}</Text>}
+          </Pressable>
+        ))}
+      </View>
+    );
+  }
+
+  // 1.6.0c: cevapladığın soruya başkalarının cevapları
+  function Others({ list, r }: { list: { reply: string; tags: Tags }[]; r: CatReaction }) {
+    const rows = list
+      .map((a) => ({ o: r.replies?.find((x) => x.key === a.reply), who: tagLabels(a.tags, lang)[0] ?? tx.someone }))
+      .filter((a) => !!a.o);
+    return (
+      <View style={styles.answers}>
+        <Text style={styles.othersKicker}>{tx.othersKicker}</Text>
+        {rows.length ? (
+          rows.map((a, i) => (
+            <View key={i} style={styles.ansRow}>
+              <Text style={styles.ansText} numberOfLines={2}>
+                {label(a.o!, lang)}
+              </Text>
+              <Text style={styles.ansWho} numberOfLines={1}>
+                {a.who}
+              </Text>
+            </View>
+          ))
+        ) : (
+          <Text style={styles.ansMore}>{tx.othersWait}</Text>
+        )}
+      </View>
+    );
+  }
+
+  // 1.6.0c: akşam özeti
+  function Summary({ s }: { s: InboxSummary }) {
+    const r = findReaction(s.activity, s.key);
+    if (!r) return null;
+    return (
+      <View style={styles.sumCard}>
+        <Text style={styles.sumCardKicker}>{tx.sumKicker}</Text>
+        <Text style={styles.sumCardText}>
+          {tx.sumText(activityLabel(s.activity))}
+          <Text style={styles.b}>{rx(r, lang)}</Text>
+          {tx.sumPost}
+        </Text>
+        <Text style={styles.sumCardSub}>{tx.sumSub}</Text>
+      </View>
+    );
+  }
+
+  // 1.6.1: karşılıklı kartın altında arkadaşlık sorusu
+  function FriendAsk({ id }: { id: number }) {
+    const st = offers[id];
+    if (!st || st === 'skipped') return null;
+    if (st === 'friends') return <Text style={styles.done}>{tx.fFriends}</Text>;
+    if (st === 'waiting')
+      return (
+        <View style={styles.fWait}>
+          <Text style={styles.fWaitTitle}>{tx.fWait}</Text>
+          <Text style={styles.fWaitSub}>{tx.fWaitSub}</Text>
+        </View>
+      );
+    return (
+      <View style={styles.fAsk}>
+        <Text style={styles.fAskTitle}>{tx.fAsk}</Text>
+        <Text style={styles.fAskSub}>{tx.fAskSub}</Text>
+        {offerMsg[id] ? (
+          <Text style={styles.fMsg}>{offerMsg[id]}</Text>
+        ) : (
+          <View style={styles.fBtns}>
+            <Pressable
+              onPress={() => answerOffer(id, true)}
+              disabled={busy !== null}
+              style={({ pressed }) => [styles.fYes, pressed && { opacity: 0.85 }]}
+              accessibilityRole="button"
+            >
+              {busy === `f${id}` ? <ActivityIndicator size="small" color="#ffffff" /> : <Text style={styles.fYesText}>{tx.fYes}</Text>}
+            </Pressable>
+            <Pressable
+              onPress={() => answerOffer(id, false)}
+              disabled={busy !== null}
+              style={({ pressed }) => [styles.fNo, pressed && { opacity: 0.85 }]}
+              accessibilityRole="button"
+            >
+              <Text style={styles.fNoText}>{tx.fNo}</Text>
+            </Pressable>
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  // 1.6.1: dünkü planın sonucu
+  function PlanCard({ p }: { p: InboxPlan }) {
+    const plan = planByKey(p.key);
+    if (!plan) return null;
+    const name = `${plan.emoji} ${label(plan, lang)}`;
+    return (
+      <View style={styles.card}>
+        <Text style={styles.when}>{tx.pKicker}</Text>
+        <Text style={styles.msg}>
+          {p.did ? tx.pDid(name) : tx.pNot(name)}
+          <Text style={styles.b}>{p.did ? tx.pDidB : tx.pNotB}</Text>
+        </Text>
+        {p.pct !== null ? <Text style={styles.planPct}>{p.did ? tx.pPctDid(p.pct) : tx.pPctNot(p.pct)}</Text> : null}
+        {p.did && p.streak >= 2 ? <Text style={styles.done}>{tx.pStreak(p.streak)}</Text> : null}
+      </View>
+    );
+  }
+
+  function Item({ day, item }: { day: string; item: InboxItem }) {
+    const r = findReaction(item.activity, item.key);
+    if (!r) return null;
+    const when = (
+      <Text style={styles.when}>
+        {clockOf(item.at)}
+        <Text style={styles.whenSoft}>{`  ·  ${momentLabel(item.activity, lang)}`}</Text>
+      </Text>
+    );
+    const dot = isNew(item.at) ? <View style={styles.dot} /> : null;
+
+    if (item.t === 'got') {
+      const id = `g${item.id}`;
+      return (
+        <View style={styles.card}>
+          {dot}
+          {when}
+          <Text style={styles.msg}>
+            {tx.gotPre}
+            <Text style={styles.b}>{rx(r, lang)}</Text>
+            {tx.gotPost}
+          </Text>
+          <Tags list={tagLabels(item.tags, lang)} />
+          {r.replies?.length ? (
+            <Chips options={r.replies} chosen={item.reply} id={id} onPick={(k) => answerGot(day, item.id, k)} />
+          ) : null}
+          {item.reply ? <Text style={styles.done}>{tx.doneGot}</Text> : null}
+          {item.reply && item.close ? <Text style={styles.closeLine}>{tx.closedGot(CLOSE_EMOJI[item.close])}</Text> : null}
+          {item.reply ? <FriendAsk id={item.id} /> : null}
+        </View>
+      );
+    }
+
+    if (item.t === 'ask') {
+      const id = `a${day}:${item.activity}:${item.key}`;
+      return (
+        <View style={item.stack ? styles.stackWrap : null}>
+          {item.stack ? (
+            <>
+              <View style={[styles.stackLayer, { left: 20, right: 20, bottom: 0, opacity: 0.6 }]} />
+              <View style={[styles.stackLayer, { left: 10, right: 10, bottom: 5 }]} />
+            </>
+          ) : null}
+          <View style={[styles.card, !item.reply && styles.cardAsk, item.stack && { marginBottom: 0 }]}>
+            {dot}
+            {when}
+            <Text style={styles.msg}>
+              {item.stack ? tx.askMany : tx.askOne}
+              <Text style={styles.b}>{rx(r, lang)}</Text>
+            </Text>
+            {r.replies?.length ? (
+              <Chips options={r.replies} chosen={item.reply} id={id} onPick={(k) => answerAsk(day, item.activity, item.key, k)} />
+            ) : null}
+            {item.reply ? <Text style={styles.done}>{tx.doneAsk}</Text> : null}
+            {item.reply ? <Others list={item.others} r={r} /> : null}
+          </View>
+        </View>
+      );
+    }
+
+    if (item.t === 'back') {
+      const o = r.replies?.find((x) => x.key === item.reply);
+      if (!o) return null;
+      return (
+        <View style={styles.card}>
+          {dot}
+          <Text style={styles.backTag}>{tx.backTag}</Text>
+          {when}
+          <Text style={styles.msg}>
+            {tx.backPre}
+            <Text style={styles.b}>{rx(r, lang)}</Text>
+            {tx.backMid}
+            <Text style={styles.b}>{label(o, lang)}</Text>
+            {tx.backPost}
+          </Text>
+          <Tags list={tagLabels(item.tags, lang)} />
+          {item.close ? (
+            <Text style={styles.done}>{tx.closedBack(CLOSE_EMOJI[item.close])}</Text>
+          ) : (
+            <View style={styles.chips}>
+              {(Object.keys(CLOSE_EMOJI) as CloseKey[]).map((k) => (
+                <Pressable
+                  key={k}
+                  onPress={() => sendClose(day, item.id, k)}
+                  disabled={busy !== null}
+                  style={({ pressed }) => [styles.chip, styles.emojiChip, pressed && { opacity: 0.8 }]}
+                  accessibilityRole="button"
+                >
+                  {busy === `c${item.id}` ? (
+                    <ActivityIndicator size="small" color={NAVY} />
+                  ) : (
+                    <Text style={styles.emojiText}>{CLOSE_EMOJI[k]}</Text>
+                  )}
+                </Pressable>
+              ))}
+            </View>
+          )}
+          <FriendAsk id={item.id} />
+        </View>
+      );
+    }
+
+    // mine
+    const answers = item.answers
+      .map((a) => ({ o: r.replies?.find((x) => x.key === a.reply), who: tagLabels(a.tags, lang)[0] ?? tx.someone }))
+      .filter((a) => !!a.o);
+    return (
+      <View style={styles.card}>
+        {answers.length ? dot : null}
+        {when}
+        <Text style={styles.msg}>
+          {tx.minePre}
+          <Text style={styles.b}>{rx(r, lang)}</Text>
+          {answers.length ? tx.minePost : tx.mineWait}
+        </Text>
+        {answers.length ? (
+          <View style={styles.answers}>
+            {answers.map((a, i) => (
+              <View key={i} style={styles.ansRow}>
+                <Text style={styles.ansText} numberOfLines={2}>
+                  {label(a.o!, lang)}
+                </Text>
+                <Text style={styles.ansWho} numberOfLines={1}>
+                  {a.who}
+                </Text>
+              </View>
+            ))}
+            {item.more ? <Text style={styles.ansMore}>{tx.andMore}</Text> : null}
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <View style={{ flex: 1, backgroundColor: BG }}>
       <StatusBar style="dark" />
@@ -219,7 +785,140 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
         showsVerticalScrollIndicator={false}
       >
         <Text style={styles.title}>{tx.title}</Text>
+        <Text style={styles.subtitle}>{tx.sub}</Text>
+        {matched ? (
+          <Pressable onPress={() => setMatched(null)} style={styles.matched} accessibilityRole="button">
+            <Text style={styles.matchedText}>{tx.fMatched(matched)}</Text>
+          </Pressable>
+        ) : null}
 
+        {/* 1.6.0b: bildirim seçimi (bir kez sorulur, en alttan değiştirilebilir) */}
+        {days !== null && (nMode === null || nAsking) ? (
+          <View style={styles.nCard}>
+            <Text style={styles.nTitle}>{tx.nAsk}</Text>
+            <Text style={styles.nSub}>{tx.nSub}</Text>
+            <View style={styles.nChips}>
+              {(['instant', 'limited', 'off'] as NotifyMode[]).map((m) => (
+                <Pressable
+                  key={m}
+                  onPress={() => chooseNotify(m)}
+                  disabled={nBusy}
+                  style={({ pressed }) => [styles.chip, styles.nChip, pressed && { opacity: 0.8 }]}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.chipText} numberOfLines={1}>
+                    {m === 'instant' ? tx.nInstant : m === 'limited' ? tx.nLimited : tx.nOff}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        ) : null}
+        {nJust && !nDenied ? <Text style={styles.nDone}>{tx.nDone[nJust]}</Text> : null}
+        {nDenied ? <Text style={styles.nDenied}>{tx.nDenied}</Text> : null}
+
+        {days !== null && showWelcome ? (
+          <View style={styles.wCard}>
+            <View style={styles.wFromRow}>
+              <View style={styles.wLogo}>
+                <Text style={styles.wLogoText}>Ş</Text>
+              </View>
+              <Text style={styles.wFrom}>{tx.wFrom}</Text>
+            </View>
+            <Text style={styles.wTitle}>{tx.wTitle}</Text>
+            {tx.wLines.map((l) => (
+              <Text key={l} style={styles.wLine}>
+                {l}
+              </Text>
+            ))}
+            <View style={styles.wBtns}>
+              <Pressable
+                onPress={() => {
+                  closeWelcome();
+                  onOpenNow();
+                }}
+                style={({ pressed }) => [styles.wPick, pressed && { opacity: 0.85 }]}
+                accessibilityRole="button"
+              >
+                <Text style={styles.wPickText}>{tx.wPick}</Text>
+              </Pressable>
+              <Pressable onPress={closeWelcome} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.wOk}>{tx.wOk}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {days === null ? (
+          <ActivityIndicator style={{ marginTop: 40 }} color={BRAND} />
+        ) : feed.length === 0 && showWelcome ? null : feed.length === 0 ? (
+          <View style={styles.empty}>
+            <Text style={{ fontSize: 48 }}>📭</Text>
+            <Text style={styles.emptyTitle}>{tx.emptyTitle}</Text>
+            <Text style={styles.emptyBody}>{failed ? tx.error : tx.emptyBody}</Text>
+            {!failed ? (
+              <Pressable onPress={onOpenNow} style={styles.emptyBtn} accessibilityRole="button">
+                <Text style={styles.emptyBtnText}>{tx.emptyBtn}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : (
+          <>
+            {shown.map((d) => (
+              <View key={d.day}>
+                <Text style={styles.day}>{dayName(d.day)}</Text>
+                {d.plan ? <PlanCard p={d.plan} /> : null}
+                {d.summary ? <Summary s={d.summary} /> : null}
+                {d.items.map((it, i) => (
+                  <Item key={`${it.t}:${it.activity}:${it.key}:${'id' in it ? it.id : i}`} day={d.day} item={it} />
+                ))}
+                {d.selam || badgeDays[d.day]?.length ? (
+                  <View style={styles.card}>
+                    {d.selam ? <Text style={styles.line}>{tx.selamGot}</Text> : null}
+                    {d.selam && d.day === today && (selamPending.length > 0 || selamDone) ? (
+                      selamDone ? (
+                        <Text style={styles.done}>{tx.selamSent}</Text>
+                      ) : (
+                        <Pressable
+                          onPress={selamBack}
+                          disabled={selamBusy}
+                          style={({ pressed }) => [styles.chip, styles.selamBtn, pressed && { opacity: 0.8 }]}
+                          accessibilityRole="button"
+                        >
+                          {selamBusy ? <ActivityIndicator size="small" color={NAVY} /> : <Text style={styles.chipText}>{tx.selamBack}</Text>}
+                        </Pressable>
+                      )
+                    ) : null}
+                    {(badgeDays[d.day] ?? []).map((id) => (
+                      <Pressable key={id} onPress={showBadges ? () => setBadgesOpen(true) : undefined} accessibilityRole="button">
+                        <Text style={[styles.line, d.selam && { marginTop: 4 }]}>{tx.newBadge(badgeName(id, lang))}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ))}
+            {folded ? (
+              <Pressable onPress={() => setUnfolded(true)} style={styles.fold} accessibilityRole="button">
+                <Text style={styles.foldText}>{tx.fold}</Text>
+                <Text style={styles.foldText}>›</Text>
+              </Pressable>
+            ) : more ? (
+              <Pressable onPress={loadOlder} style={styles.olderBtn} accessibilityRole="button">
+                {loadingMore ? <ActivityIndicator color={BRAND} /> : <Text style={styles.olderText}>{tx.older}</Text>}
+              </Pressable>
+            ) : null}
+          </>
+        )}
+
+        {nMode && !nAsking ? (
+          <Pressable onPress={() => setNAsking(true)} style={styles.nRow} accessibilityRole="button">
+            <Text style={styles.nRowText}>{tx.nRow(tx.nNames[nMode] ?? '')}</Text>
+            <Text style={styles.nRowLink}>{tx.nChange}</Text>
+          </Pressable>
+        ) : null}
+
+        {/* İlk günden beri: en altta, küçük */}
         <View style={styles.sum}>
           <View style={styles.sumHead}>
             <Text style={styles.sumKicker}>{tx.since}</Text>
@@ -248,124 +947,16 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
             </Pressable>
           ) : null}
         </View>
-
-        {days === null ? (
-          <ActivityIndicator style={{ marginTop: 40 }} color={BRAND} />
-        ) : feed.length === 0 ? (
-          <View style={styles.empty}>
-            <Text style={{ fontSize: 48 }}>📭</Text>
-            <Text style={styles.emptyTitle}>{tx.emptyTitle}</Text>
-            <Text style={styles.emptyBody}>{failed ? tx.error : tx.emptyBody}</Text>
-            {!failed ? (
-              <Pressable onPress={onOpenNow} style={styles.emptyBtn} accessibilityRole="button">
-                <Text style={styles.emptyBtnText}>{tx.emptyBtn}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : (
-          feed.map((d) => (
-            <View key={d.day}>
-              <Text style={styles.day}>{dayName(d.day)}</Text>
-              {d.cards.map((c) => {
-                const asks = c.asks.filter((a) => findReaction(c.activity, a.key));
-                const reacts = c.reacts.map((k) => findReaction(c.activity, k)?.emoji).filter(Boolean);
-                const mine = c.mine.filter((m) => findReaction(c.activity, m.key));
-                if (!asks.length && !reacts.length && !mine.length) return null;
-                return (
-                  <View key={c.activity} style={styles.card}>
-                    <Text style={styles.cardHead} numberOfLines={1}>
-                      {activityName(c.activity, lang)}
-                      <Text style={styles.cardHeadSoft}>{`  · ${tx.fromSame}`}</Text>
-                    </Text>
-                    {asks.map((a) => {
-                      const r = findReaction(c.activity, a.key)!;
-                      const id = `${d.day}:${c.activity}:${a.key}`;
-                      const chosen = a.reply ? r.replies?.find((o) => o.key === a.reply) : null;
-                      return (
-                        <View key={a.key} style={{ marginTop: 6 }}>
-                          <Text style={styles.line}>
-                            {r.emoji} {label(r, lang)}
-                            {chosen ? (
-                              <Text style={styles.answered}>{`  ${tx.answered} ${label(chosen, lang)}`}</Text>
-                            ) : (
-                              <Text style={styles.soft}>{`  · ${tx.askThem}`}</Text>
-                            )}
-                          </Text>
-                          {!chosen && r.replies ? (
-                            <View style={styles.chips}>
-                              {r.replies.map((o: CatOption) => (
-                                <Pressable
-                                  key={o.key}
-                                  onPress={() => answer(d.day, c.activity, a.key, o.key)}
-                                  disabled={busy !== null}
-                                  style={({ pressed }) => [styles.chip, pressed && { opacity: 0.8 }]}
-                                  accessibilityRole="button"
-                                >
-                                  {busy === id ? (
-                                    <ActivityIndicator size="small" color={NAVY} />
-                                  ) : (
-                                    <Text style={styles.chipText}>{label(o, lang)}</Text>
-                                  )}
-                                </Pressable>
-                              ))}
-                            </View>
-                          ) : null}
-                        </View>
-                      );
-                    })}
-                    {reacts.length ? <Text style={styles.emojis}>{reacts.join('  ')}</Text> : null}
-                    {mine.map((m) => {
-                      const r = findReaction(c.activity, m.key)!;
-                      return (
-                        <View key={`m${m.key}`} style={styles.mine}>
-                          <Text style={styles.line}>
-                            <Text style={styles.soft}>{`${tx.yourQ}: `}</Text>
-                            {r.emoji} {label(r, lang)}
-                          </Text>
-                          {m.replies.length ? (
-                            m.replies.map((x) => {
-                              const o = r.replies?.find((y) => y.key === x.key);
-                              if (!o) return null;
-                              return (
-                                <View key={x.key} style={styles.barRow}>
-                                  <Text style={styles.barLabel} numberOfLines={1}>
-                                    {label(o, lang)}
-                                  </Text>
-                                  <View style={styles.barTrack}>
-                                    <View style={[styles.barFill, { width: `${Math.max(4, Math.min(100, x.pct))}%` }]} />
-                                  </View>
-                                </View>
-                              );
-                            })
-                          ) : (
-                            <Text style={[styles.soft, { marginTop: 4 }]}>{tx.waiting}</Text>
-                          )}
-                        </View>
-                      );
-                    })}
-                  </View>
-                );
-              })}
-              {d.selam || badgeDays[d.day]?.length ? (
-                <View style={styles.card}>
-                  {d.selam ? <Text style={styles.line}>{tx.selamGot}</Text> : null}
-                  {(badgeDays[d.day] ?? []).map((id) => (
-                    <Pressable key={id} onPress={showBadges ? () => setBadgesOpen(true) : undefined} accessibilityRole="button">
-                      <Text style={[styles.line, d.selam && { marginTop: 4 }]}>{tx.newBadge(badgeName(id, lang))}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
-            </View>
-          ))
-        )}
-
-        {more ? (
-          <Pressable onPress={loadOlder} style={styles.olderBtn} accessibilityRole="button">
-            {loadingMore ? <ActivityIndicator color={BRAND} /> : <Text style={styles.olderText}>{tx.older}</Text>}
-          </Pressable>
-        ) : null}
       </ScrollView>
+      <FriendProfileSheet
+        visible={profileFor !== null}
+        lang={lang}
+        onClose={(saved) => {
+          const id = profileFor;
+          setProfileFor(null);
+          if (saved && id !== null) setTimeout(() => answerOffer(id, true), 250);
+        }}
+      />
     </View>
   );
 }
@@ -377,23 +968,28 @@ function addDays(day: string, n: number): string {
 }
 
 const styles = StyleSheet.create({
-  title: { fontFamily: F.bold, fontSize: 28, letterSpacing: -0.6, color: NAVY, marginBottom: 12 },
-  sum: { backgroundColor: NAVY, borderRadius: 22, padding: 14 },
-  sumHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  sumKicker: { fontFamily: F.bold, fontSize: 12, letterSpacing: 0.8, color: PEACH },
-  sumDays: { fontFamily: F.medium, fontSize: 12.5, color: '#B8C0D8' },
-  boxes: { flexDirection: 'row', gap: 8, marginTop: 10 },
-  box: { flex: 1, backgroundColor: 'rgba(255,255,255,0.09)', borderRadius: 14, paddingVertical: 9, paddingHorizontal: 11 },
-  boxN: { fontFamily: F.bold, fontSize: 20, color: '#ffffff' },
-  boxL: { fontFamily: F.medium, fontSize: 12, color: '#C9D0E4', marginTop: 2 },
-  day: { fontFamily: F.bold, fontSize: 14, color: NAVY, marginTop: 18, marginBottom: 8, marginLeft: 2 },
-  card: { backgroundColor: '#ffffff', borderRadius: 18, paddingVertical: 12, paddingHorizontal: 14, marginBottom: 8 },
-  cardHead: { fontFamily: F.bold, fontSize: 14, color: NAVY },
-  cardHeadSoft: { fontFamily: F.medium, fontSize: 12, color: '#8A8FA3' },
-  line: { fontFamily: F.medium, fontSize: 14.5, color: NAVY, lineHeight: 20 },
-  soft: { fontFamily: F.medium, fontSize: 12.5, color: '#7A7F94' },
-  answered: { fontFamily: F.bold, fontSize: 13.5, color: BRAND },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 8 },
+  title: { fontFamily: F.bold, fontSize: 28, letterSpacing: -0.6, color: NAVY },
+  subtitle: { fontFamily: F.medium, fontSize: 13, color: '#7A7F94', marginTop: 2, marginBottom: 4 },
+  day: { fontFamily: F.bold, fontSize: 11.5, letterSpacing: 0.9, color: '#7A7F94', marginTop: 16, marginBottom: 8, marginLeft: 2 },
+  card: { backgroundColor: '#ffffff', borderRadius: 20, paddingVertical: 13, paddingHorizontal: 14, marginBottom: 9 },
+  cardAsk: { borderWidth: 1.5, borderColor: PEACH },
+  dot: { position: 'absolute', left: -3, top: 18, width: 7, height: 7, borderRadius: 4, backgroundColor: PINK },
+  when: { fontFamily: F.bold, fontSize: 11.5, color: '#9A5A2C', letterSpacing: 0.3 },
+  whenSoft: { fontFamily: F.medium, color: '#7A7F94' },
+  msg: { fontFamily: F.medium, fontSize: 15, lineHeight: 21, color: NAVY, marginTop: 5 },
+  b: { fontFamily: F.bold },
+  tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 7 },
+  tag: {
+    fontFamily: F.bold,
+    fontSize: 11.5,
+    color: BRAND,
+    backgroundColor: '#F1F0FE',
+    borderRadius: 999,
+    paddingVertical: 2,
+    paddingHorizontal: 9,
+    overflow: 'hidden',
+  },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 10 },
   chip: {
     borderWidth: 1.5,
     borderColor: '#D9DCE8',
@@ -404,18 +1000,108 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#ffffff',
   },
+  chipOn: { backgroundColor: PEACH, borderColor: PEACH },
   chipText: { fontFamily: F.bold, fontSize: 13.5, color: NAVY },
-  emojis: { fontSize: 20, marginTop: 8, letterSpacing: 1 },
-  mine: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#EEF0F6' },
-  barRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
-  barLabel: { fontFamily: F.bold, fontSize: 12.5, color: NAVY, width: 112 },
-  barTrack: { flex: 1, height: 8, borderRadius: 4, backgroundColor: '#E7E9F1', overflow: 'hidden' },
-  barFill: { height: 8, borderRadius: 4, backgroundColor: BRAND },
-  empty: { alignItems: 'center', marginTop: 48, paddingHorizontal: 12 },
+  done: { fontFamily: F.bold, fontSize: 12.5, color: GREEN, marginTop: 8 },
+  stackWrap: { paddingBottom: 10, marginBottom: 9 },
+  stackLayer: { position: 'absolute', height: 20, backgroundColor: '#ffffff', borderRadius: 16, borderWidth: 1, borderColor: '#E3E6EF' },
+  backTag: {
+    alignSelf: 'flex-start',
+    fontFamily: F.bold,
+    fontSize: 10.5,
+    letterSpacing: 0.8,
+    color: '#ffffff',
+    backgroundColor: PINK,
+    borderRadius: 999,
+    paddingVertical: 3,
+    paddingHorizontal: 9,
+    overflow: 'hidden',
+    marginBottom: 6,
+  },
+  answers: { borderTopWidth: 1, borderTopColor: '#EEF0F6', marginTop: 9, paddingTop: 3 },
+  ansRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 6 },
+  ansText: { flex: 1, fontFamily: F.bold, fontSize: 14, color: NAVY },
+  ansWho: { fontFamily: F.medium, fontSize: 12, color: '#7A7F94', maxWidth: 130 },
+  ansMore: { fontFamily: F.medium, fontSize: 12.5, color: '#7A7F94', marginTop: 7 },
+  line: { fontFamily: F.medium, fontSize: 14.5, color: NAVY, lineHeight: 20 },
+  fold: {
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 2,
+  },
+  foldText: { fontFamily: F.bold, fontSize: 14, color: BRAND },
+  sum: { backgroundColor: NAVY, borderRadius: 20, padding: 13, marginTop: 14 },
+  sumHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  sumKicker: { fontFamily: F.bold, fontSize: 11.5, letterSpacing: 0.8, color: PEACH },
+  sumDays: { fontFamily: F.medium, fontSize: 12.5, color: '#B8C0D8' },
+  boxes: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  box: { flex: 1, backgroundColor: 'rgba(255,255,255,0.09)', borderRadius: 14, paddingVertical: 8, paddingHorizontal: 11 },
+  boxN: { fontFamily: F.bold, fontSize: 18, color: '#ffffff' },
+  boxL: { fontFamily: F.medium, fontSize: 12, color: '#C9D0E4', marginTop: 2 },
+  empty: { alignItems: 'center', marginTop: 40, marginBottom: 10, paddingHorizontal: 12 },
   emptyTitle: { fontFamily: F.bold, fontSize: 18, color: NAVY, marginTop: 8 },
   emptyBody: { fontFamily: F.medium, fontSize: 14, color: '#7A7F94', textAlign: 'center', lineHeight: 20, marginTop: 6 },
   emptyBtn: { backgroundColor: BRAND, borderRadius: 16, paddingVertical: 12, paddingHorizontal: 18, marginTop: 14 },
   emptyBtnText: { fontFamily: F.bold, fontSize: 15, color: '#ffffff' },
-  olderBtn: { alignSelf: 'center', marginTop: 10, paddingVertical: 10, paddingHorizontal: 18 },
+  nCard: { backgroundColor: '#ffffff', borderRadius: 20, padding: 14, marginTop: 12, borderWidth: 1.5, borderColor: '#E5E3FD' },
+  nTitle: { fontFamily: F.bold, fontSize: 15, lineHeight: 21, color: NAVY },
+  nSub: { fontFamily: F.medium, fontSize: 12.5, color: '#7A7F94', marginTop: 3 },
+  selamBtn: { alignSelf: 'flex-start', marginTop: 10, backgroundColor: PEACH, borderColor: PEACH },
+  nChips: { flexDirection: 'row', gap: 7, marginTop: 10 },
+  nChip: { flex: 1, alignItems: 'center', paddingHorizontal: 6 },
+  nDone: { fontFamily: F.bold, fontSize: 13, color: GREEN, marginTop: 10, marginLeft: 2 },
+  nDenied: { fontFamily: F.medium, fontSize: 12.5, color: '#9A5A2C', marginTop: 8, lineHeight: 18 },
+  nRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingHorizontal: 4 },
+  nRowText: { fontFamily: F.medium, fontSize: 13, color: '#7A7F94' },
+  nRowLink: { fontFamily: F.bold, fontSize: 13, color: BRAND },
+  closeLine: {
+    fontFamily: F.bold,
+    fontSize: 13.5,
+    color: NAVY,
+    backgroundColor: '#FFF4EA',
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginTop: 9,
+    overflow: 'hidden',
+  },
+  emojiChip: { paddingHorizontal: 14, minWidth: 52, alignItems: 'center' },
+  emojiText: { fontSize: 19 },
+  othersKicker: { fontFamily: F.bold, fontSize: 10.5, letterSpacing: 0.8, color: '#7A7F94', marginTop: 7 },
+  sumCard: { backgroundColor: NAVY, borderRadius: 20, padding: 14, marginBottom: 9 },
+  sumCardKicker: { fontFamily: F.bold, fontSize: 11, letterSpacing: 0.9, color: PEACH },
+  sumCardText: { fontFamily: F.medium, fontSize: 15, lineHeight: 21, color: '#ffffff', marginTop: 6 },
+  sumCardSub: { fontFamily: F.medium, fontSize: 12.5, color: '#B8C0D8', marginTop: 6 },
+  wCard: { backgroundColor: '#ffffff', borderRadius: 20, padding: 15, marginTop: 14, borderWidth: 2, borderColor: PEACH },
+  wFromRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  wLogo: { width: 24, height: 24, borderRadius: 7, backgroundColor: NAVY, alignItems: 'center', justifyContent: 'center' },
+  wLogoText: { fontFamily: F.bold, fontSize: 13, color: PEACH },
+  wFrom: { fontFamily: F.bold, fontSize: 11.5, letterSpacing: 0.6, color: '#B9772F' },
+  wTitle: { fontFamily: F.bold, fontSize: 16.5, lineHeight: 22, color: NAVY, marginTop: 9 },
+  wLine: { fontFamily: F.medium, fontSize: 13.5, color: '#3D4260', marginTop: 6 },
+  wBtns: { flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 13 },
+  wPick: { backgroundColor: NAVY, borderRadius: 12, paddingVertical: 9, paddingHorizontal: 14 },
+  wPickText: { fontFamily: F.bold, fontSize: 13.5, color: '#ffffff' },
+  wOk: { fontFamily: F.bold, fontSize: 13.5, color: '#7A7F94' },
+  fAsk: { marginTop: 10, backgroundColor: '#F1F0FE', borderRadius: 14, padding: 11 },
+  fAskTitle: { fontFamily: F.bold, fontSize: 13.5, color: NAVY },
+  fAskSub: { fontFamily: F.medium, fontSize: 12, color: '#5B6078', marginTop: 2, lineHeight: 17 },
+  fBtns: { flexDirection: 'row', gap: 7, marginTop: 9, flexWrap: 'wrap' },
+  fYes: { backgroundColor: NAVY, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, minHeight: 34, justifyContent: 'center' },
+  fYesText: { fontFamily: F.bold, fontSize: 13, color: '#ffffff' },
+  fNo: { borderWidth: 1.5, borderColor: '#D9DCE8', borderRadius: 999, paddingVertical: 7, paddingHorizontal: 13, backgroundColor: '#ffffff', minHeight: 34, justifyContent: 'center' },
+  fNoText: { fontFamily: F.bold, fontSize: 13, color: '#5B6078' },
+  fMsg: { fontFamily: F.bold, fontSize: 12.5, color: '#9A5A2C', marginTop: 8 },
+  fWait: { marginTop: 10, backgroundColor: '#FFF4EA', borderRadius: 14, padding: 11 },
+  fWaitTitle: { fontFamily: F.bold, fontSize: 13, color: NAVY },
+  fWaitSub: { fontFamily: F.medium, fontSize: 12, color: '#7A7F94', marginTop: 2, lineHeight: 17 },
+  matched: { backgroundColor: NAVY, borderRadius: 16, padding: 12, marginTop: 10 },
+  matchedText: { fontFamily: F.bold, fontSize: 14, lineHeight: 20, color: '#ffffff' },
+  planPct: { fontFamily: F.medium, fontSize: 13.5, color: '#5B6078', marginTop: 4, lineHeight: 19 },
+  olderBtn: { alignSelf: 'center', marginTop: 6, paddingVertical: 10, paddingHorizontal: 18 },
   olderText: { fontFamily: F.bold, fontSize: 14, color: BRAND },
 });

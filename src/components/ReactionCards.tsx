@@ -120,6 +120,7 @@ export function ReactionBox({
   const [stats, setStats] = useState<ReactionStats | null>(null);
   const [ask, setAsk] = useState<AskStatus | null>(null);
   const [askOpen, setAskOpen] = useState(true); // soru tepkisini cevaplayabilecek biri var mı (sunucu)
+  const [onlyAsk, setOnlyAsk] = useState(false); // 1.6.1: tek başınaysan yalnızca soru (bekler, sonra gelen cevaplar)
   const [prompt, setPrompt] = useState<'ask' | 'ok' | 'denied' | null>(null); // bildirim izni kartı
   const [promptBusy, setPromptBusy] = useState(false);
   const all: CatReaction[] = reactionsFor(activityId, sent);
@@ -128,6 +129,7 @@ export function ReactionBox({
   const rank = (r: CatReaction) => (r.kind === 'ask' ? 0 : isTimedReaction(r) ? 1 : 2);
   const list: CatReaction[] = all
     .filter((r) => r.kind !== 'ask' || askOpen || r.key === sent)
+    .filter((r) => !onlyAsk || r.kind === 'ask' || r.key === sent)
     .sort((a, b) => rank(a) - rank(b));
   const onOpenRef = useRef(onOpen);
   onOpenRef.current = onOpen;
@@ -151,7 +153,10 @@ export function ReactionBox({
         if (!alive) return;
         setSent(key);
         setAskOpen(box?.ask !== false);
-        setOpen(!!box?.open);
+        const only = !!box?.onlyAsk;
+        setOnlyAsk(only);
+        // Tek başınayken bu anın sorusu yoksa kutu açılmaz
+        setOpen(!!box?.open && (!only || !!key || reactionsFor(activityId).some((r) => r.kind === 'ask')));
       })
       .catch(() => {});
     return () => {

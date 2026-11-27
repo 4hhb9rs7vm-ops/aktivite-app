@@ -1,56 +1,120 @@
 // 1.5.6: Bildirim iznini doğru anda isteme.
 // Günün Sorusu cevaplanınca "Sonuç 21:00'de açıklanacak, haber verelim mi?" diye sorulur.
-// Reddedene en erken 7 gün sonra tekrar, toplamda en fazla 3 kez.
+// 1.6.2: Kartın görülmesi artık "soruldu" sayılmaz; yalnızca "Şimdi değil"e basılırsa sayılır.
+//   - Küçük kart (sonuç, soru, anketler): günde en fazla bir kez görünür, en fazla 7 kez.
+//     "Şimdi değil" denirse en erken 3 gün sonra, en fazla 3 ret.
+//   - Ana ekrandaki büyük izin ekranı (an seçince): küçük kart görüldü diye bastırılmaz.
+//     Yalnızca son 20 saatte bir kartta "Şimdi değil" denmişse beklenir. Reddedilirse 3 gün sonra,
+//     en fazla 3 kez.
 import { Linking, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { getNotifications, hasNotificationPermission, requestNotificationPermission, scheduleDailyMoments } from '@/lib/notifications';
+import { getNotifyMode, setNotifyMode } from '@/lib/inbox';
 
-const KEY = 'notif_ask_v1';
-const HOME_ASKED_KEY = 'notif_asked_v2'; // ana ekrandaki eski tek seferlik soru (index.tsx ile aynı anahtar)
-const MAX_ASKS = 3;
-const GAP_MS = 7 * 24 * 60 * 60 * 1000;
+const KEY = 'notif_ask_v2'; // küçük kartlar: { shown, lastShown, declined, lastDeclined }
+const HOME_KEY = 'notif_home_v1'; // büyük ekran: { n, last }
+const HOME_ASKED_KEY = 'notif_asked_v2'; // izin verildi işareti (index.tsx ile aynı anahtar)
 
-type Saved = { count: number; last: number };
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SHOW_GAP_MS = 20 * 60 * 60 * 1000;
+const DECLINE_GAP_MS = 3 * DAY_MS;
+const MAX_SHOWS = 7;
+const MAX_DECLINES = 3;
+const HOME_MAX = 3;
+
+type Saved = { shown: number; lastShown: number; declined: number; lastDeclined: number };
+type HomeSaved = { n: number; last: number };
 
 async function read(): Promise<Saved> {
   try {
     const raw = await AsyncStorage.getItem(KEY);
     const v = raw ? JSON.parse(raw) : null;
-    if (v && typeof v.count === 'number' && typeof v.last === 'number') return v;
+    if (v && typeof v === 'object') {
+      return {
+        shown: Number(v.shown) || 0,
+        lastShown: Number(v.lastShown) || 0,
+        declined: Number(v.declined) || 0,
+        lastDeclined: Number(v.lastDeclined) || 0,
+      };
+    }
   } catch {}
-  return { count: 0, last: 0 };
+  return { shown: 0, lastShown: 0, declined: 0, lastDeclined: 0 };
 }
 
-// Şimdi sorulabilir mi?
+async function write(s: Saved): Promise<void> {
+  await AsyncStorage.setItem(KEY, JSON.stringify(s)).catch(() => {});
+}
+
+async function readHome(): Promise<HomeSaved> {
+  try {
+    const raw = await AsyncStorage.getItem(HOME_KEY);
+    const v = raw ? JSON.parse(raw) : null;
+    if (v && typeof v === 'object') return { n: Number(v.n) || 0, last: Number(v.last) || 0 };
+  } catch {}
+  return { n: 0, last: 0 };
+}
+
+// Küçük kart şimdi gösterilebilir mi?
 export async function canAskNotif(): Promise<boolean> {
   if (Platform.OS === 'web' || !getNotifications()) return false;
   try {
     if (await hasNotificationPermission()) return false;
     const s = await read();
-    if (s.count >= MAX_ASKS) return false;
-    if (s.last && Date.now() - s.last < GAP_MS) return false;
+    const now = Date.now();
+    if (s.shown >= MAX_SHOWS || s.declined >= MAX_DECLINES) return false;
+    if (s.lastShown && now - s.lastShown < SHOW_GAP_MS) return false;
+    if (s.lastDeclined && now - s.lastDeclined < DECLINE_GAP_MS) return false;
     return true;
   } catch {
     return false;
   }
 }
 
-// Soru kartında az önce soruldu mu? (aynı gün ana ekran ikinci kez sormasın)
-// 1.5.8: süre 7 günden 20 saate indi. Soru kartında "Şimdi değil" diyen, ertesi gün ilk anını
-// seçtikten sonra ana ekrandaki Günün Anı kartını bir kez daha görür (ikinci şans).
-const HOME_GAP_MS = 20 * 60 * 60 * 1000;
-export async function notifAskedRecently(): Promise<boolean> {
-  const s = await read();
-  return !!s.last && Date.now() - s.last < HOME_GAP_MS;
-}
-
+// Küçük kart görüldü (sayılmaz, yalnızca günde bir kez göstermek için)
 export async function noteNotifAsk(): Promise<void> {
   const s = await read();
-  await AsyncStorage.setItem(KEY, JSON.stringify({ count: s.count + 1, last: Date.now() })).catch(() => {});
+  await write({ ...s, shown: s.shown + 1, lastShown: Date.now() });
 }
 
-// "Haber ver": izin iste. Sistem penceresi artık çıkamıyorsa (iPhone'da bir kez reddedilmiş) Ayarlar'ı aç.
+// Bir kartta "Şimdi değil" dendi
+export async function noteNotifDeclined(): Promise<void> {
+  const s = await read();
+  await write({ ...s, declined: s.declined + 1, lastDeclined: Date.now() });
+}
+
+// Son 20 saatte bir kartta "Şimdi değil" dendi mi? (o zaman büyük ekran aynı gün tekrar sormaz)
+export async function notifAskedRecently(): Promise<boolean> {
+  const s = await read();
+  return !!s.lastDeclined && Date.now() - s.lastDeclined < SHOW_GAP_MS;
+}
+
+// Ana ekrandaki büyük izin ekranı şimdi gösterilebilir mi?
+export async function canAskNotifHome(): Promise<boolean> {
+  if (Platform.OS === 'web' || !getNotifications()) return false;
+  try {
+    if (await hasNotificationPermission()) {
+      AsyncStorage.setItem(HOME_ASKED_KEY, 'yes').catch(() => {});
+      scheduleDailyMoments().catch(() => {});
+      return false;
+    }
+    if (await notifAskedRecently()) return false;
+    const h = await readHome();
+    if (h.n >= HOME_MAX) return false;
+    if (h.last && Date.now() - h.last < DECLINE_GAP_MS) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Büyük ekranda "Şimdi değil" ya da izin penceresinde ret
+export async function noteNotifHomeDeclined(): Promise<void> {
+  const h = await readHome();
+  await AsyncStorage.setItem(HOME_KEY, JSON.stringify({ n: h.n + 1, last: Date.now() })).catch(() => {});
+}
+
+// "Haber ver": izin iste. Sistem penceresi artık çıkamıyorsa (bir kez kalıcı reddedilmiş) Ayarlar'ı aç.
 // 'granted': izin alındı · 'settings': Ayarlar açıldı · 'denied': kullanıcı pencerede reddetti
 export async function acceptNotifAsk(): Promise<'granted' | 'settings' | 'denied'> {
   const Notifications = getNotifications();
@@ -69,5 +133,9 @@ export async function acceptNotifAsk(): Promise<'granted' | 'settings' | 'denied
   if (!ok) return 'denied';
   AsyncStorage.setItem(HOME_ASKED_KEY, 'yes').catch(() => {});
   scheduleDailyMoments().catch(() => {});
+  // 1.6.0c: henüz seçim yapmadıysa Mesaj kutusu bildirimi "Günde 2" olarak açılır
+  getNotifyMode()
+    .then((m) => (m === null ? setNotifyMode('limited') : null))
+    .catch(() => {});
   return 'granted';
 }

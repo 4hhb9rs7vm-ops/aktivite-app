@@ -20,9 +20,11 @@ export type CatActivity = {
   world: number;
   peaks: { hour: number; spread: number }[];
   isNew: boolean;
+  lockMin?: number; // 1.6.1: an kilidi (dk). Mola / çay 15, yemek / telefon 20, diğerleri 30
 };
 export type CatOption = { key: string; tr: string; en: string };
-export type CatSub = { activity: string; q_tr: string; q_en: string; group_tr: string; group_en: string; options: CatOption[] };
+// 1.6.1: sticky → kişiye ait soru (takım, iş alanı, platform): bir kez sorulur, sonra son cevap kendiliğinden gider
+export type CatSub = { activity: string; q_tr: string; q_en: string; group_tr: string; group_en: string; options: CatOption[]; sticky?: boolean };
 export type CatReaction = {
   scope: string; // aktivite id, 'mood' ya da '*'
   key: string;
@@ -109,6 +111,7 @@ export function sanitizeCatalog(d: any): Catalog | null {
       world: Number(a.world) > 0 ? Number(a.world) : 3,
       peaks: peaks.length ? peaks : [{ hour: 12, spread: 6 }],
       isNew: a.is_new === true,
+      lockMin: Number(a.lock_min) >= 5 && Number(a.lock_min) <= 120 ? Number(a.lock_min) : 30,
     });
   }
   const subs: CatSub[] = [];
@@ -119,7 +122,7 @@ export function sanitizeCatalog(d: any): Catalog | null {
     const q_en = str(s?.q_en);
     const group_tr = str(s?.group_tr);
     const group_en = str(s?.group_en);
-    if (activity && opts && q_tr && q_en && group_tr && group_en) subs.push({ activity, q_tr, q_en, group_tr, group_en, options: opts });
+    if (activity && opts && q_tr && q_en && group_tr && group_en) subs.push({ activity, q_tr, q_en, group_tr, group_en, options: opts, sticky: s?.sticky === true });
   }
   const reactions: CatReaction[] = [];
   for (const r of Array.isArray(d.reactions) ? d.reactions : []) {

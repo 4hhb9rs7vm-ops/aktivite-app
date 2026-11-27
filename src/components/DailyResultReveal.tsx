@@ -45,7 +45,7 @@ import { noteResultSeen } from '@/lib/overlay';
 import { activityName } from '@/lib/i18n';
 import { getTier, TierId } from '@/lib/badges';
 import { fetchSelamSummary, SelamSummary } from '@/lib/selam';
-import { acceptNotifAsk, canAskNotif, noteNotifAsk } from '@/lib/notifAsk';
+import { acceptNotifAsk, canAskNotif, noteNotifAsk, noteNotifDeclined } from '@/lib/notifAsk';
 import { hasNotificationPermission, scheduleResultNotification } from '@/lib/notifications';
 import { registerPushToken } from '@/lib/ask';
 import { getNotifyMode, setNotifyMode } from '@/lib/inbox';
@@ -413,6 +413,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
   function onNotifNo() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     track('notif_ask_answer', { answer: 'later' });
+    noteNotifDeclined().catch(() => {});
     setAskNotif('no');
   }
 

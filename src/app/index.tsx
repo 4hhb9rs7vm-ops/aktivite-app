@@ -33,7 +33,6 @@ import {
   Barbell,
   Bed,
   BookOpen,
-  BellRinging,
   Briefcase,
   Broom,
   Cake,
@@ -151,7 +150,8 @@ import { applySubs } from '@/lib/subs';
 import { checkBadges } from '@/lib/badges';
 import { fetchLatestSelamSummary, onSelamChanged, SelamSummary } from '@/lib/selam';
 import { answerAsks, onOpenTab, registerPushToken } from '@/lib/ask';
-import { notifAskedRecently } from '@/lib/notifAsk';
+import { acceptNotifAsk, canAskNotifHome, noteNotifHomeDeclined } from '@/lib/notifAsk';
+import { NotifSheet } from '@/components/NotifSheet';
 import { onResultSeen, type SeenKind } from '@/lib/overlay';
 import { isOverlayBusy, setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import {
@@ -166,6 +166,12 @@ import {
 // Seçim kilidi: kullanıcı yarım saatte bir yeni an seçebilir.
 // Not: kişinin istatistikte sayıldığı süre (şu an 3 saat) Supabase fonksiyonlarında ayarlanır, burada değil.
 const SESSION_MS = 30 * 60 * 1000;
+// 1.6.1: an kilidi aktiviteye göre (sunucu kataloğundaki lock_min). Mola / çay 15 dk, yemek / telefon 20 dk, diğerleri 30 dk.
+const LOCK_MIN_BY_ID: Record<string, number> = {};
+function lockMsFor(id: string | null | undefined): number {
+  const m = id ? LOCK_MIN_BY_ID[id] : undefined;
+  return (m && m >= 5 && m <= 120 ? m : 30) * 60 * 1000;
+}
 // Gece modu: 23:00 – 05:00 arası daha yumuşak mesajlar gösterilir
 function isNight(d = new Date()) {
   const h = d.getHours();
@@ -192,7 +198,6 @@ const ACTIVE_COUNT_POLL_MS = 45 * 1000;
 const TOP_NOW_MIN = 20; // "Şu an dünyada en çok" satırı için gereken en az kişi
 const HERO_COUNT_THRESHOLD = 1000; // Bu sayının üstünde aktif kişi sayısı gösterilir
 const RATIO_POLL_MS = 40 * 1000; // Veri yokken oran bu aralıkla yeniden kontrol edilir
-const NOTIF_ASKED_KEY = 'notif_asked_v2';
 const NOTIF_ASK_DELAY_MS = 2500;
 // Yarım saatte tek an kuralı: seçilen an SESSION_MS boyunca kilitli kalır.
 // İlk birkaç dakika yanlış seçimi düzeltmek için değiştirme hakkı var.
@@ -455,6 +460,8 @@ function applyCatalog(c: Catalog) {
   } else NEW_ACTIVITY_IDS.splice(0, NEW_ACTIVITY_IDS.length);
   registerActivityNames(c.activities);
   applySubs(c.subs);
+  for (const k of Object.keys(LOCK_MIN_BY_ID)) delete LOCK_MIN_BY_ID[k];
+  for (const a of c.activities) if (a.lockMin) LOCK_MIN_BY_ID[a.id] = a.lockMin;
 }
 
 
@@ -584,21 +591,11 @@ async function fetchDashboard(): Promise<DashboardRow[] | null> {
   return data as DashboardRow[];
 }
 
-// "Günün Anı" bildirim kartı gösterilmeli mi? (sadece bir kez sorulur)
+// 1.6.2: İlk anı seçince bildirim izni ekranı gösterilmeli mi?
+// Küçük kartın görülmesi bastırmaz; reddedilirse 3 gün sonra, en fazla 3 kez (bkz. notifAsk.ts).
 async function shouldAskNotifications(): Promise<boolean> {
   if (Platform.OS === 'web') return false;
-  try {
-    if ((await AsyncStorage.getItem(NOTIF_ASKED_KEY)) === 'yes') return false;
-    if (await notifAskedRecently()) return false; // 1.5.6: soru kartında az önce soruldu
-    if (await hasNotificationPermission()) {
-      await AsyncStorage.setItem(NOTIF_ASKED_KEY, 'yes');
-      scheduleDailyMoments().catch(() => {});
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  return canAskNotifHome();
 }
 
 // Gündüz (09:00-18:00) standart ilk üç aktivite
@@ -1255,51 +1252,6 @@ function ConsentCard({
         </Pressable>
       </View>
     </View>
-  );
-}
-
-function NotifPromptCard({
-  fg,
-  bg,
-  tx,
-  onAccept,
-  onDecline,
-}: {
-  fg: string;
-  bg: string;
-  tx: Strings;
-  onAccept: () => void;
-  onDecline: () => void;
-}) {
-  const o = useRef(new Animated.Value(0)).current;
-  const y = useRef(new Animated.Value(24)).current;
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(o, { toValue: 1, duration: DUR, easing: EASE, useNativeDriver: true }),
-      Animated.timing(y, { toValue: 0, duration: DUR + 120, easing: EASE, useNativeDriver: true }),
-    ]).start();
-  }, []);
-  return (
-    <Animated.View style={[styles.notifBackdrop, { opacity: o }]}>
-      <Pressable style={ABS_FILL} onPress={onDecline} />
-      <Animated.View style={[styles.notifCard, { transform: [{ translateY: y }] }]}>
-        <View style={[styles.notifIconWrap, { backgroundColor: bg }]}>
-          <BellRinging size={28} color={fg} weight="duotone" />
-        </View>
-        <Text style={styles.notifTitle}>{tx.notifTitle}</Text>
-        <Text style={styles.notifText}>{tx.notifText}</Text>
-        <Text style={styles.notifSub}>{tx.notifSub}</Text>
-        <Pressable
-          style={[styles.primaryBtn, styles.notifBtn, { backgroundColor: fg }]}
-          onPress={onAccept}
-        >
-          <Text style={styles.primaryBtnText}>{tx.notifYes}</Text>
-        </Pressable>
-        <Pressable style={styles.ghostBtn} onPress={onDecline}>
-          <Text style={styles.ghostBtnText}>{tx.notNow}</Text>
-        </Pressable>
-      </Animated.View>
-    </Animated.View>
   );
 }
 
@@ -2562,10 +2514,18 @@ export default function HomeScreen() {
     me.occupation === STUDENT && me.university && me.university !== UNIVERSITY_OTHER ? me.university : undefined;
   const fullProfile: Profile = campus ? { ...profile, campus } : profile;
   const notifTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 1.6.2b: izin ekranı başka bir pencere (paylaş ipucu, rozet) kapanınca açılır; bekleyen açılışı iptal etmek için
+  const notifWait = useRef<(() => void) | null>(null);
+  function cancelNotifAsk() {
+    if (notifTimer.current) clearTimeout(notifTimer.current);
+    notifTimer.current = null;
+    if (notifWait.current) notifWait.current();
+    notifWait.current = null;
+  }
 
   useEffect(() => {
     return () => {
-      if (notifTimer.current) clearTimeout(notifTimer.current);
+      cancelNotifAsk();
     };
   }, []);
 
@@ -2599,7 +2559,7 @@ export default function HomeScreen() {
       } catch {}
       try {
         const saved: MomentLock | null = lk ? JSON.parse(lk) : null;
-        if (saved && ACTIVITIES_BY_ID[saved.id] && Date.now() - saved.startedAt < SESSION_MS) setLock(saved);
+        if (saved && ACTIVITIES_BY_ID[saved.id] && Date.now() - saved.startedAt < lockMsFor(saved.id)) setLock(saved);
         else if (lk) AsyncStorage.removeItem(LOCK_KEY).catch(() => {});
       } catch {}
       let loadedProfile: Profile = p ? JSON.parse(p) : {};
@@ -2634,7 +2594,7 @@ export default function HomeScreen() {
   }, [selected]);
 
   useEffect(() => {
-    if (selected && startedAt && now - startedAt >= SESSION_MS) changeActivity();
+    if (selected && startedAt && now - startedAt >= lockMsFor(selected.id)) changeActivity();
   }, [now]);
 
   useEffect(() => {
@@ -3001,6 +2961,12 @@ export default function HomeScreen() {
     setOverlayBusy('sharetip', !!shareTipRect);
   }, [shareTipRect]);
 
+  // 1.6.2b: izin ekranı açıkken diğer pencereler (paylaş ipucu) beklesin
+  useEffect(() => {
+    setOverlayBusy('notifsheet', notifPrompt);
+    return () => setOverlayBusy('notifsheet', false);
+  }, [notifPrompt]);
+
   function closeShareTip() {
     tap(true);
     setShareTipRect(null);
@@ -3134,7 +3100,7 @@ export default function HomeScreen() {
   }
 
   function lockActive(l: MomentLock | null = lock) {
-    return !!l && Date.now() - l.startedAt < SESSION_MS;
+    return !!l && Date.now() - l.startedAt < lockMsFor(l.id);
   }
 
   function inGrace(l: MomentLock | null = lock) {
@@ -3215,8 +3181,16 @@ export default function HomeScreen() {
     answerAsks().catch(() => {}); // Bana "Sor" diyen arkadaşlara "cevap verdi" bildirimi
     shouldAskNotifications().then((ask) => {
       if (!ask) return;
-      if (notifTimer.current) clearTimeout(notifTimer.current);
-      notifTimer.current = setTimeout(() => setNotifPrompt(true), NOTIF_ASK_DELAY_MS);
+      cancelNotifAsk();
+      notifTimer.current = setTimeout(() => {
+        notifTimer.current = null;
+        // 1.6.2b: paylaş ipucu ya da başka bir pencere açıksa onun kapanmasını bekle (üst üste binmesin)
+        notifWait.current = whenOverlayFree(() => {
+          notifWait.current = null;
+          setNotifPrompt(true);
+          track('notif_ask_shown', { source: 'home' });
+        });
+      }, NOTIF_ASK_DELAY_MS);
     });
   }
 
@@ -3224,7 +3198,7 @@ export default function HomeScreen() {
   function goHome() {
     // 1.5.3: Sonuç ekranından ana ekrana dönüş (öğrenci sorusu ilk açılışta bundan sonra gelir)
     if (selected) markHomeReturn().catch(() => {});
-    if (notifTimer.current) clearTimeout(notifTimer.current);
+    cancelNotifAsk();
     setNotifPrompt(false);
     setSelected(null);
     setStartedAt(null);
@@ -3235,28 +3209,28 @@ export default function HomeScreen() {
     setPickPoints(false);
   }
 
-  function acceptNotifications() {
+  async function acceptNotifications() {
     tap();
     setNotifPrompt(false);
-    AsyncStorage.setItem(NOTIF_ASKED_KEY, 'yes').catch(() => {});
-    requestNotificationPermission()
-      .then((ok) => {
-        if (!ok) return;
-        scheduleDailyMoments().catch(() => {});
-        // 1.5.8: bildirim kaydı hemen yapılsın; yoksa bu akşamki sonuç bildirimi bir sonraki açılışa kalıyordu
-        registerPushToken(true).catch(() => {});
-      })
-      .catch(() => {});
+    const r = await acceptNotifAsk();
+    track('notif_ask_answer', { answer: r, source: 'home' });
+    if (r === 'granted') {
+      // 1.5.8: bildirim kaydı hemen yapılsın; yoksa bu akşamki sonuç bildirimi bir sonraki açılışa kalıyordu
+      registerPushToken(true).catch(() => {});
+    } else if (r === 'denied') {
+      noteNotifHomeDeclined().catch(() => {});
+    }
   }
 
   function declineNotifications() {
     tap(true);
     setNotifPrompt(false);
-    AsyncStorage.setItem(NOTIF_ASKED_KEY, 'yes').catch(() => {});
+    track('notif_ask_answer', { answer: 'later', source: 'home' });
+    noteNotifHomeDeclined().catch(() => {});
   }
 
   function changeActivity() {
-    if (notifTimer.current) clearTimeout(notifTimer.current);
+    cancelNotifAsk();
     // İlk dakikalardaki "yanlış seçim" düzeltmesi geçmişe yazılmasın
     if (lock && inGrace(lock)) {
       const at = lock.startedAt;
@@ -3597,7 +3571,8 @@ export default function HomeScreen() {
       : ratioLine(filter, value, lang, !!selected.mood);
 
     const elapsed = startedAt ? now - startedAt : 0;
-    const remainingMin = Math.max(0, Math.ceil((SESSION_MS - elapsed) / 60000));
+    const sessMs = lockMsFor(selected.id);
+    const remainingMin = Math.max(0, Math.ceil((sessMs - elapsed) / 60000));
 
     let resultShown = false;
     let noData = false;
@@ -3965,13 +3940,13 @@ export default function HomeScreen() {
               <Text style={styles.timerText}>
                 {lang === 'tr' ? `${Math.max(1, remainingMin)} dk sonra tekrar seçebilirsin` : `Pick again in ${Math.max(1, remainingMin)} min`}
               </Text>
-              <Text style={styles.timerText}>{lang === 'tr' ? '30 dk' : '30 min'}</Text>
+              <Text style={styles.timerText}>{lang === 'tr' ? `${Math.round(sessMs / 60000)} dk` : `${Math.round(sessMs / 60000)} min`}</Text>
             </View>
             <View style={styles.timerTrack}>
               <View
                 style={[
                   styles.timerFill,
-                  { width: `${Math.max(0, Math.min(100, 100 - (elapsed / SESSION_MS) * 100))}%`, backgroundColor: fg },
+                  { width: `${Math.max(0, Math.min(100, 100 - (elapsed / sessMs) * 100))}%`, backgroundColor: fg },
                 ]}
               />
             </View>
@@ -4055,10 +4030,9 @@ export default function HomeScreen() {
         ) : null}
 
         {notifPrompt ? (
-          <NotifPromptCard
-            fg={fg}
-            bg={bg}
-            tx={tx}
+          <NotifSheet
+            lang={lang}
+            activityLabel={selected ? activityName(selected.id, lang) : null}
             onAccept={acceptNotifications}
             onDecline={declineNotifications}
           />
@@ -4089,7 +4063,7 @@ export default function HomeScreen() {
   const night = isNight(new Date(now));
   const streak = computeStreak(history);
   const lockVisible = !!lock && lockActive() && !!ACTIVITIES_BY_ID[lock.id];
-  const lockLeft = lock ? Math.max(1, Math.ceil((SESSION_MS - (Date.now() - lock.startedAt)) / 60000)) : 0;
+  const lockLeft = lock ? Math.max(1, Math.ceil((lockMsFor(lock.id) - (Date.now() - lock.startedAt)) / 60000)) : 0;
   const lockAlertSet = !!lock && lockAlertFor === lock.startedAt;
 
   // ---- Alt menü ----
@@ -4175,7 +4149,7 @@ export default function HomeScreen() {
           bottomInset={insets.bottom}
           me={me}
           onMeChange={updateMe}
-          myActivityId={lock && Date.now() - lock.startedAt < SESSION_MS ? lock.id : null}
+          myActivityId={lock && Date.now() - lock.startedAt < lockMsFor(lock.id) ? lock.id : null}
           activityInfo={activityInfo}
         />
         {tabBar}
@@ -4386,7 +4360,9 @@ export default function HomeScreen() {
                   {lockVisible ? (
                     <>
                       <ActivityIcon activity={ACTIVITIES_BY_ID[lock!.id]} size={44} iconSize={22} />
-                      <Text style={hs.noticeTitle}>{lang === 'tr' ? 'Yarım saatte bir an' : 'One moment every 30 min'}</Text>
+                      <Text style={hs.noticeTitle}>
+                        {lang === 'tr' ? `${Math.round(lockMsFor(lock!.id) / 60000)} dakikada bir an` : `One moment every ${Math.round(lockMsFor(lock!.id) / 60000)} min`}
+                      </Text>
                       <Text style={hs.noticeText}>
                         {lang === 'tr'
                           ? `Şu an "${activityName(lock!.id, lang)}" anındasın. Yeni bir an seçmek için ${lockLeft} dk kaldı.`

@@ -12,6 +12,7 @@ export type SubQuestion = {
   // Dağılım başlığı: "Bugün işte olanlar"
   group: { tr: string; en: string };
   options: SubOption[];
+  sticky?: boolean; // 1.6.1: kişiye ait soru, bir kez sorulur
 };
 
 export const SUBS: Record<string, SubQuestion> = {
@@ -64,7 +65,7 @@ export const SUBS: Record<string, SubQuestion> = {
 // 1.6.0: alt sorular sunucu katalogundan gelir; katalog varsa listenin tamamı onunla değişir
 // (sunucuda kapatılan alt soru uygulamada da kalkar).
 export function applySubs(
-  subs: { activity: string; q_tr: string; q_en: string; group_tr: string; group_en: string; options: SubOption[] }[]
+  subs: { activity: string; q_tr: string; q_en: string; group_tr: string; group_en: string; options: SubOption[]; sticky?: boolean }[]
 ): void {
   for (const k of Object.keys(SUBS)) delete SUBS[k];
   for (const s of subs) {
@@ -72,8 +73,31 @@ export function applySubs(
       q: { tr: s.q_tr, en: s.q_en },
       group: { tr: s.group_tr, en: s.group_en },
       options: s.options,
+      sticky: s.sticky === true,
     };
   }
+}
+
+// 1.6.1: Kalıcı alt soruların son cevabı (telefonda). Bir kez cevaplanınca bir daha sorulmaz.
+const STICKY_KEY = 'sub_sticky_v1';
+export async function getStickyAnswer(activityId: string): Promise<string | null> {
+  try {
+    const raw = await AsyncStorage.getItem(STICKY_KEY);
+    const v = raw ? JSON.parse(raw) : null;
+    const k = v && typeof v === 'object' ? v[activityId] : null;
+    return typeof k === 'string' && SUBS[activityId]?.options.some((o) => o.key === k) ? k : null;
+  } catch {
+    return null;
+  }
+}
+export async function setStickyAnswer(activityId: string, key: string): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(STICKY_KEY);
+    const v = raw ? JSON.parse(raw) : {};
+    const all = v && typeof v === 'object' ? v : {};
+    all[activityId] = key;
+    await AsyncStorage.setItem(STICKY_KEY, JSON.stringify(all));
+  } catch {}
 }
 
 export function subLabel(activityId: string, key: string, lang: string): string {

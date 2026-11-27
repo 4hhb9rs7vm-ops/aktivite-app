@@ -184,10 +184,21 @@ export type InboxItem =
       reply: string | null;
       pending: boolean;
       stack: boolean;
+      id: number | null; // 1.6.1: cevapladığın sorunun kimliği (arkadaşlık teklifi için)
       others: { reply: string; tags: Tags }[]; // 1.6.0c: aynı soruya başkalarının cevapları (yalnızca cevapladıktan sonra gösterilir)
     }
   | { t: 'back'; id: number; at: string; activity: string; key: string; reply: string; close: CloseKey | null; tags: Tags }
-  | { t: 'mine'; at: string; activity: string; key: string; answers: { reply: string; tags: Tags }[]; more: boolean };
+  | {
+      t: 'mine';
+      at: string;
+      activity: string;
+      key: string;
+      answers: { reply: string; tags: Tags; id: number | null }[];
+      more: boolean;
+      // 1.6.3: sorunun sorulduğu gün ve cevaplar cevaba göre gruplu (n: o cevabı veren kişi sayısı)
+      oday: string | null;
+      groups: { reply: string; n: number; id: number | null; tags: Tags }[];
+    };
 // 1.6.0c: akşam özeti (21:00 sonrası): o gün seçtiğin anda en çok bırakılan tepki
 export type InboxSummary = { activity: string; key: string };
 // 1.6.1: dünkü planın sonucu (yaptı mı, bu planı yapanların yüzde kaçı yaptı, kaç gündür planına uyuyor)
@@ -235,6 +246,7 @@ function parseItem(v: any): InboxItem | null {
       reply: str(v.reply),
       pending: v.pending === true,
       stack: v.stack === true,
+      id: Number(v.id) > 0 ? Number(v.id) : null,
       others: arr(v.others)
         .map((a: any) => ({ reply: String(a?.reply ?? ''), tags: parseTags(a?.tags) }))
         .filter((a: { reply: string }) => a.reply),
@@ -248,9 +260,18 @@ function parseItem(v: any): InboxItem | null {
       activity,
       key,
       answers: arr(v.answers)
-        .map((a: any) => ({ reply: String(a?.reply ?? ''), tags: parseTags(a?.tags) }))
+        .map((a: any) => ({ reply: String(a?.reply ?? ''), tags: parseTags(a?.tags), id: Number(a?.id) > 0 ? Number(a.id) : null }))
         .filter((a: { reply: string }) => a.reply),
       more: v.more === true,
+      oday: str(v.oday),
+      groups: arr(v.groups)
+        .map((g: any) => ({
+          reply: String(g?.reply ?? ''),
+          n: Number(g?.n) || 0,
+          id: Number(g?.id) > 0 ? Number(g.id) : null,
+          tags: parseTags(g?.tags),
+        }))
+        .filter((g: { reply: string; n: number }) => g.reply && g.n > 0),
     };
   return null;
 }

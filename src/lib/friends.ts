@@ -43,7 +43,7 @@ export function friendOccLabel(o: FriendOcc | null, lang: string): string | null
   return x ? (lang === 'tr' ? x.tr : x.en) : null;
 }
 export type MyFriendProfile = { name: string | null; age: string | null; occ: FriendOcc | null; ready: boolean; hidden: boolean };
-export type OfferState = 'ask' | 'waiting' | 'skipped' | 'friends';
+export type OfferState = 'ask' | 'incoming' | 'waiting' | 'skipped' | 'friends'; // 1.6.2: incoming = karşı taraf evet dedi
 export type ProfileError = 'name_length' | 'name_letters' | 'name_blocked' | 'name_taken' | 'age' | 'occ' | 'adult' | 'network';
 export type OfferResult =
   | { ok: true; matched: true; name: string }
@@ -223,6 +223,21 @@ export async function offerFriend(eventId: number, yes: boolean): Promise<OfferR
     const r = await rpc<any>('offer_friend', { p_event: eventId, p_yes: yes });
     if (r?.ok && r.matched) return { ok: true, matched: true, name: String(r.name ?? '') };
     if (r?.ok) return { ok: true, matched: false };
+    return { ok: false, error: r?.error ?? 'network' };
+  } catch {
+    return { ok: false, error: 'network' };
+  }
+}
+
+// 1.6.3: sorduğun soruya aynı cevabı verenlerin hepsine tek seferde teklif (günlük sınırda 1 sayılır)
+export type GroupOfferResult =
+  | { ok: true; sent: number; matched: string[] }
+  | { ok: false; error: 'profile' | 'limit' | 'limit_me' | 'none' | 'sensitive' | 'network' };
+export async function offerFriendGroup(day: string, activity: string, key: string, reply: string): Promise<GroupOfferResult> {
+  try {
+    const r = await rpc<any>('offer_friend_group', { p_day: day, p_activity: activity, p_key: key, p_reply: reply });
+    if (r?.ok)
+      return { ok: true, sent: Number(r.sent) || 0, matched: Array.isArray(r.matched) ? r.matched.map((x: unknown) => String(x)) : [] };
     return { ok: false, error: r?.error ?? 'network' };
   } catch {
     return { ok: false, error: 'network' };

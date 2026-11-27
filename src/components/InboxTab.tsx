@@ -47,7 +47,7 @@ import {
 import { BadgesTab } from '@/components/BadgesTab';
 import { requestNotificationPermission } from '@/lib/notifications';
 import { registerPushToken } from '@/lib/ask';
-import { friendOfferStates, offerFriend, type OfferState } from '@/lib/friends';
+import { friendOfferStates, offerFriend, offerFriendGroup, type OfferState } from '@/lib/friends';
 import { FriendProfileSheet } from '@/components/FriendProfileSheet';
 import { planByKey } from '@/lib/plan';
 
@@ -83,6 +83,12 @@ const TEXT = {
     mineWait: ' sorusuna cevap bekleniyor…',
     someone: 'biri',
     andMore: 'Daha fazla cevap geldi',
+    // 1.6.3: aynı cevap birden fazla kişiden
+    gSame: 'başkaları da böyle dedi',
+    gN: (n: number) => `${n}+ kişi`,
+    gAll: '🤝 Hepsiyle arkadaş ol',
+    gSent: '⏳ Hepsine teklif gitti',
+    gNone: 'Hepsine zaten teklif gitmiş',
     doneGot: '✓ Karşılığın ona ulaştı',
     doneAsk: '✓ Cevabın soranlara gitti',
     selamGot: '👋 Aynı anı seçenlerden selam aldın',
@@ -121,16 +127,21 @@ const TEXT = {
     wOk: 'Tamam, anladım',
     // 1.6.1
     fAsk: '🤝 Bu kişiyle arkadaş olmak ister misin?',
-    fAskSub: 'O da evet derse arkadaş olursunuz. Sen sormadıkça ona bir şey gitmez.',
+    fAskSub: 'Mesajlarında senin de istediğini görür. O da evet derse arkadaş olursunuz. Demezse sana bir şey söylenmez.',
+    // 1.6.2: karşı taraf zaten evet dediyse
+    fIn: '👀 Bu kişi seninle arkadaş olmak istiyor',
+    fInSub: 'Sen de evet dersen hemen arkadaş olursunuz. Hayır dersen ona bir şey söylenmez.',
+    fLinkIn: '👀 Arkadaş olmak istiyor',
     fYes: 'Evet, arkadaş olalım',
     fNo: 'Şimdi değil',
     fWait: '⏳ Arkadaşlık teklifin hazır',
-    fWaitSub: 'O da evet derse ikinize de haber vereceğiz. Hayır derse kimse bir şey öğrenmez.',
+    fWaitSub: 'O da evet derse ikinize de haber vereceğiz. Demezse kimse bir şey öğrenmez.',
     fFriends: '🤝 Artık arkadaşsınız',
     fMatched: (n: string) => `🎉 ${n} ile artık arkadaşsınız. Arkadaşlar sekmesinde onu görebilirsin.`,
-    fLimit: 'Bugünlük 5 arkadaşlık teklifin doldu. Yarın yine sorabilirsin.',
+    fLimit: 'Bugünlük arkadaşlık teklifin doldu. Yarın yine sorabilirsin.',
     fLimitMe: 'Arkadaş listen dolu (50 kişi).',
     fErr: 'Bağlantı yok, biraz sonra tekrar dene.',
+    fLink: '🤝 Arkadaş ol',
     pKicker: 'DÜN AKŞAM · PLANIN',
     pDid: (p: string) => `${p} planın vardı ve `,
     pDidB: 'yaptın 🎯',
@@ -163,6 +174,11 @@ const TEXT = {
     mineWait: ' is waiting for answers…',
     someone: 'someone',
     andMore: 'More answers came in',
+    gSame: 'others said this too',
+    gN: (n: number) => `${n}+ people`,
+    gAll: '🤝 Be friends with all',
+    gSent: '⏳ Offer sent to all',
+    gNone: 'Already offered to everyone',
     doneGot: '✓ Your reply reached them',
     doneAsk: '✓ Your answer went to everyone who asked',
     selamGot: '👋 You got hellos from people in the same moment',
@@ -199,16 +215,20 @@ const TEXT = {
     wPick: 'Pick my moment',
     wOk: 'Got it',
     fAsk: '🤝 Want to be friends with this person?',
-    fAskSub: 'If they say yes too, you become friends. Nothing is sent to them unless they say yes.',
+    fAskSub: 'They’ll see in their messages that you want to be friends. If they say yes too, you become friends. If not, you won’t be told.',
+    fIn: '👀 This person wants to be friends with you',
+    fInSub: 'Say yes and you’re friends right away. If you say no, they won’t be told.',
+    fLinkIn: '👀 Wants to be friends',
     fYes: 'Yes, let’s be friends',
     fNo: 'Not now',
     fWait: '⏳ Your friend offer is ready',
-    fWaitSub: 'If they say yes too, we’ll tell you both. If not, nobody finds out.',
+    fWaitSub: 'If they say yes too, we’ll tell you both. If they don’t, nobody finds out.',
     fFriends: '🤝 You’re friends now',
     fMatched: (n: string) => `🎉 You and ${n} are friends now. See them in Friends.`,
-    fLimit: 'You’ve used today’s 5 friend offers. Try again tomorrow.',
+    fLimit: 'You’ve used today’s friend offers. Try again tomorrow.',
     fLimitMe: 'Your friend list is full (50).',
     fErr: 'No connection, try again a bit later.',
+    fLink: '🤝 Be friends',
     pKicker: 'LAST NIGHT · YOUR PLAN',
     pDid: (p: string) => `You planned ${p} and `,
     pDidB: 'you did it 🎯',
@@ -263,6 +283,9 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
   const [offerMsg, setOfferMsg] = useState<Record<number, string>>({});
   const [profileFor, setProfileFor] = useState<number | null>(null);
   const [matched, setMatched] = useState<string | null>(null);
+  // 1.6.3: toplu teklif durumu (anahtar: gün:an:soru:cevap) ve profil adımından sonra tekrar denenecek grup
+  const [groupSt, setGroupSt] = useState<Record<string, 'sent' | 'none' | string>>({});
+  const [groupProfile, setGroupProfile] = useState<{ day: string; activity: string; key: string; reply: string } | null>(null);
   const alive = useRef(true);
   const firstLoad = useRef(true);
 
@@ -327,7 +350,15 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
   async function loadOffers(ds: InboxDay2[]) {
     const ids: number[] = [];
     for (const d of ds.slice(0, 3))
-      for (const i of d.items) if ((i.t === 'got' && i.reply) || i.t === 'back') ids.push(i.id);
+      for (const i of d.items) {
+        if ((i.t === 'got' && i.reply) || i.t === 'back') ids.push(i.id);
+        // 1.6.1: soru–cevap da karşılıklı etkileşim: cevapladığın soru ve sorduğun soruya gelen cevaplar
+        else if (i.t === 'ask' && i.reply && i.id) ids.push(i.id);
+        else if (i.t === 'mine') {
+          for (const a of i.answers) if (a.id) ids.push(a.id);
+          for (const g of i.groups) if (g.id && g.n === 1) ids.push(g.id);
+        }
+      }
     if (!ids.length) return;
     const st = await friendOfferStates(ids);
     if (alive.current) setOffers((o) => ({ ...o, ...st }));
@@ -358,6 +389,33 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
       return;
     }
     setOfferMsg((m) => ({ ...m, [id]: r.error === 'limit' ? tx.fLimit : r.error === 'limit_me' ? tx.fLimitMe : tx.fErr }));
+  }
+
+  // 1.6.3: aynı cevabı verenlerin hepsine teklif
+  async function answerGroup(day: string, activity: string, key: string, reply: string) {
+    const k = `${day}:${activity}:${key}:${reply}`;
+    if (busy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setBusy(`G${k}`);
+    const r = await offerFriendGroup(day, activity, key, reply);
+    setBusy(null);
+    if (!alive.current) return;
+    if (r.ok) {
+      if (r.matched.length) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        setMatched(r.matched.join(', '));
+      }
+      setGroupSt((g) => ({ ...g, [k]: 'sent' }));
+      return;
+    }
+    if (r.error === 'profile') {
+      setGroupProfile({ day, activity, key, reply });
+      return;
+    }
+    setGroupSt((g) => ({
+      ...g,
+      [k]: r.error === 'none' ? 'none' : r.error === 'limit' ? tx.fLimit : r.error === 'limit_me' ? tx.fLimitMe : tx.fErr,
+    }));
   }
 
   async function loadOlder() {
@@ -394,6 +452,14 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
     if (!ok || !alive.current) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     patch(day, (i) => (i.t === 'ask' && i.activity === activity && i.key === key ? { ...i, reply, pending: false } : i));
+    // Cevaplanan sorunun kimliği sunucudan gelsin, altına arkadaşlık sorusu çıksın
+    fetchInbox2()
+      .then((p) => {
+        if (!p || !alive.current) return;
+        setDays((cur) => cur.map((d) => p.days.find((x) => x.day === d.day) ?? d));
+        loadOffers(p.days);
+      })
+      .catch(() => {});
   }
 
   // 1.6.0c: karşılığa kapanış (🙌 · 😄 · 🤝), bir kez
@@ -595,10 +661,11 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
           <Text style={styles.fWaitSub}>{tx.fWaitSub}</Text>
         </View>
       );
+    const incoming = st === 'incoming';
     return (
-      <View style={styles.fAsk}>
-        <Text style={styles.fAskTitle}>{tx.fAsk}</Text>
-        <Text style={styles.fAskSub}>{tx.fAskSub}</Text>
+      <View style={[styles.fAsk, incoming && styles.fAskIn]}>
+        <Text style={styles.fAskTitle}>{incoming ? tx.fIn : tx.fAsk}</Text>
+        <Text style={styles.fAskSub}>{incoming ? tx.fInSub : tx.fAskSub}</Text>
         {offerMsg[id] ? (
           <Text style={styles.fMsg}>{offerMsg[id]}</Text>
         ) : (
@@ -606,10 +673,14 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
             <Pressable
               onPress={() => answerOffer(id, true)}
               disabled={busy !== null}
-              style={({ pressed }) => [styles.fYes, pressed && { opacity: 0.85 }]}
+              style={({ pressed }) => [styles.fYes, incoming && styles.fYesIn, pressed && { opacity: 0.85 }]}
               accessibilityRole="button"
             >
-              {busy === `f${id}` ? <ActivityIndicator size="small" color="#ffffff" /> : <Text style={styles.fYesText}>{tx.fYes}</Text>}
+              {busy === `f${id}` ? (
+                <ActivityIndicator size="small" color={incoming ? NAVY : '#ffffff'} />
+              ) : (
+                <Text style={[styles.fYesText, incoming && { color: NAVY }]}>{tx.fYes}</Text>
+              )}
             </Pressable>
             <Pressable
               onPress={() => answerOffer(id, false)}
@@ -622,6 +693,23 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
           </View>
         )}
       </View>
+    );
+  }
+
+  // 1.6.1: sorduğun soruya gelen her cevabın yanında küçük "Arkadaş ol"
+  function FriendLink({ id }: { id: number }) {
+    const st = offers[id];
+    if (!st || st === 'skipped') return null;
+    if (st === 'friends') return <Text style={styles.fLinkDone}>🤝</Text>;
+    if (st === 'waiting') return <Text style={styles.fLinkDone}>⏳</Text>;
+    return (
+      <Pressable onPress={() => answerOffer(id, true)} disabled={busy !== null} hitSlop={8} accessibilityRole="button">
+        {busy === `f${id}` ? (
+          <ActivityIndicator size="small" color={NAVY} />
+        ) : (
+          <Text style={[styles.fLink, st === 'incoming' && styles.fLinkIn]}>{st === 'incoming' ? tx.fLinkIn : tx.fLink}</Text>
+        )}
+      </Pressable>
     );
   }
 
@@ -656,8 +744,10 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
 
     if (item.t === 'got') {
       const id = `g${item.id}`;
+      // 1.6.3: bugün cevap bekleyen tepki de şeftali çerçeveyle öne çıkar
+      const waiting = !item.reply && day === today && !!r.replies?.length;
       return (
-        <View style={styles.card}>
+        <View style={[styles.card, waiting && styles.cardAsk]}>
           {dot}
           {when}
           <Text style={styles.msg}>
@@ -698,6 +788,7 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
             ) : null}
             {item.reply ? <Text style={styles.done}>{tx.doneAsk}</Text> : null}
             {item.reply ? <Others list={item.others} r={r} /> : null}
+            {item.reply && item.id ? <FriendAsk id={item.id} /> : null}
           </View>
         </View>
       );
@@ -747,18 +838,69 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
 
     // mine
     const answers = item.answers
-      .map((a) => ({ o: r.replies?.find((x) => x.key === a.reply), who: tagLabels(a.tags, lang)[0] ?? tx.someone }))
+      .map((a) => ({ o: r.replies?.find((x) => x.key === a.reply), who: tagLabels(a.tags, lang)[0] ?? tx.someone, id: a.id }))
       .filter((a) => !!a.o);
+    // 1.6.3: sunucu gruplu cevap gönderiyorsa aynı cevap tek satır; 5'in altında sayı yok
+    const groups = item.groups
+      .map((g) => ({ ...g, o: r.replies?.find((x) => x.key === g.reply), who: tagLabels(g.tags, lang)[0] ?? tx.someone }))
+      .filter((g) => !!g.o);
+    const useGroups = groups.length > 0;
+    const offerable = !!item.oday && item.oday >= yesterday; // teklifler 48 saat geçerli
+    const bucket = (n: number) => (n >= 20 ? tx.gN(20) : n >= 10 ? tx.gN(10) : n >= 5 ? tx.gN(5) : tx.gSame);
+    const hasAny = useGroups ? groups.length > 0 : answers.length > 0;
     return (
       <View style={styles.card}>
-        {answers.length ? dot : null}
+        {hasAny ? dot : null}
         {when}
         <Text style={styles.msg}>
           {tx.minePre}
           <Text style={styles.b}>{rx(r, lang)}</Text>
-          {answers.length ? tx.minePost : tx.mineWait}
+          {hasAny ? tx.minePost : tx.mineWait}
         </Text>
-        {answers.length ? (
+        {useGroups ? (
+          <View style={styles.answers}>
+            {groups.map((g) => {
+              const k = `${item.oday}:${item.activity}:${item.key}:${g.reply}`;
+              const st = groupSt[k];
+              return (
+                <View key={g.reply} style={styles.gRow}>
+                  <View style={styles.ansRow}>
+                    <Text style={styles.ansText} numberOfLines={2}>
+                      {label(g.o!, lang)}
+                    </Text>
+                    {g.n === 1 ? (
+                      <>
+                        <Text style={styles.ansWho} numberOfLines={1}>
+                          {g.who}
+                        </Text>
+                        {g.id && offerable ? <FriendLink id={g.id} /> : null}
+                      </>
+                    ) : (
+                      <Text style={styles.ansWho} numberOfLines={1}>
+                        {bucket(g.n)}
+                      </Text>
+                    )}
+                  </View>
+                  {g.n > 1 && offerable ? (
+                    st ? (
+                      <Text style={styles.gDone}>{st === 'sent' ? tx.gSent : st === 'none' ? tx.gNone : st}</Text>
+                    ) : (
+                      <Pressable
+                        onPress={() => answerGroup(item.oday!, item.activity, item.key, g.reply)}
+                        disabled={busy !== null}
+                        hitSlop={6}
+                        style={({ pressed }) => [styles.gBtn, pressed && { opacity: 0.85 }]}
+                        accessibilityRole="button"
+                      >
+                        {busy === `G${k}` ? <ActivityIndicator size="small" color={NAVY} /> : <Text style={styles.gBtnText}>{tx.gAll}</Text>}
+                      </Pressable>
+                    )
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        ) : answers.length ? (
           <View style={styles.answers}>
             {answers.map((a, i) => (
               <View key={i} style={styles.ansRow}>
@@ -768,6 +910,7 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
                 <Text style={styles.ansWho} numberOfLines={1}>
                   {a.who}
                 </Text>
+                {a.id ? <FriendLink id={a.id} /> : null}
               </View>
             ))}
             {item.more ? <Text style={styles.ansMore}>{tx.andMore}</Text> : null}
@@ -776,6 +919,16 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
       </View>
     );
   }
+
+  // 1.6.3: bugün cevap bekleyenler (tepki ve sorular) günün en üstünde; cevaplanınca normal yerine döner
+  const isWaiting = (it: InboxItem, day: string) => {
+    if (day !== today) return false;
+    if (it.t === 'ask') return !it.reply;
+    if (it.t === 'got') return !it.reply && !!findReaction(it.activity, it.key)?.replies?.length;
+    return false;
+  };
+  const ordered = (d: InboxDay2) =>
+    d.day !== today ? d.items : [...d.items.filter((it) => isWaiting(it, d.day)), ...d.items.filter((it) => !isWaiting(it, d.day))];
 
   return (
     <View style={{ flex: 1, backgroundColor: BG }}>
@@ -869,7 +1022,7 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
                 <Text style={styles.day}>{dayName(d.day)}</Text>
                 {d.plan ? <PlanCard p={d.plan} /> : null}
                 {d.summary ? <Summary s={d.summary} /> : null}
-                {d.items.map((it, i) => (
+                {ordered(d).map((it, i) => (
                   <Item key={`${it.t}:${it.activity}:${it.key}:${'id' in it ? it.id : i}`} day={d.day} item={it} />
                 ))}
                 {d.selam || badgeDays[d.day]?.length ? (
@@ -949,12 +1102,15 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
         </View>
       </ScrollView>
       <FriendProfileSheet
-        visible={profileFor !== null}
+        visible={profileFor !== null || groupProfile !== null}
         lang={lang}
         onClose={(saved) => {
           const id = profileFor;
+          const g = groupProfile;
           setProfileFor(null);
+          setGroupProfile(null);
           if (saved && id !== null) setTimeout(() => answerOffer(id, true), 250);
+          else if (saved && g) setTimeout(() => answerGroup(g.day, g.activity, g.key, g.reply), 250);
         }}
       />
     </View>
@@ -1023,6 +1179,21 @@ const styles = StyleSheet.create({
   ansText: { flex: 1, fontFamily: F.bold, fontSize: 14, color: NAVY },
   ansWho: { fontFamily: F.medium, fontSize: 12, color: '#7A7F94', maxWidth: 130 },
   ansMore: { fontFamily: F.medium, fontSize: 12.5, color: '#7A7F94', marginTop: 7 },
+  gRow: { marginTop: 2 },
+  gBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#FFF1E6',
+    borderWidth: 1.5,
+    borderColor: PEACH,
+    borderRadius: 999,
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+    marginTop: 6,
+    minHeight: 32,
+    justifyContent: 'center',
+  },
+  gBtnText: { fontFamily: F.bold, fontSize: 12.5, color: NAVY },
+  gDone: { fontFamily: F.bold, fontSize: 12.5, color: '#7A7F94', marginTop: 6 },
   line: { fontFamily: F.medium, fontSize: 14.5, color: NAVY, lineHeight: 20 },
   fold: {
     backgroundColor: '#ffffff',
@@ -1088,14 +1259,19 @@ const styles = StyleSheet.create({
   wPickText: { fontFamily: F.bold, fontSize: 13.5, color: '#ffffff' },
   wOk: { fontFamily: F.bold, fontSize: 13.5, color: '#7A7F94' },
   fAsk: { marginTop: 10, backgroundColor: '#F1F0FE', borderRadius: 14, padding: 11 },
+  fAskIn: { backgroundColor: '#FFF1E6', borderWidth: 1.5, borderColor: '#F4B88A' },
   fAskTitle: { fontFamily: F.bold, fontSize: 13.5, color: NAVY },
   fAskSub: { fontFamily: F.medium, fontSize: 12, color: '#5B6078', marginTop: 2, lineHeight: 17 },
   fBtns: { flexDirection: 'row', gap: 7, marginTop: 9, flexWrap: 'wrap' },
   fYes: { backgroundColor: NAVY, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, minHeight: 34, justifyContent: 'center' },
+  fYesIn: { backgroundColor: '#F4B88A' },
   fYesText: { fontFamily: F.bold, fontSize: 13, color: '#ffffff' },
   fNo: { borderWidth: 1.5, borderColor: '#D9DCE8', borderRadius: 999, paddingVertical: 7, paddingHorizontal: 13, backgroundColor: '#ffffff', minHeight: 34, justifyContent: 'center' },
   fNoText: { fontFamily: F.bold, fontSize: 13, color: '#5B6078' },
   fMsg: { fontFamily: F.bold, fontSize: 12.5, color: '#9A5A2C', marginTop: 8 },
+  fLink: { fontFamily: F.bold, fontSize: 12.5, color: '#3F3BC9' },
+  fLinkDone: { fontFamily: F.bold, fontSize: 14 },
+  fLinkIn: { color: '#B5652A' },
   fWait: { marginTop: 10, backgroundColor: '#FFF4EA', borderRadius: 14, padding: 11 },
   fWaitTitle: { fontFamily: F.bold, fontSize: 13, color: NAVY },
   fWaitSub: { fontFamily: F.medium, fontSize: 12, color: '#7A7F94', marginTop: 2, lineHeight: 17 },

@@ -1,6 +1,9 @@
 // 1.5.8: Sonuç ekranında oranın altındaki tek kart.
 // Sıra: alt soru (cevaplanmadıysa) → yaş kartı → durum kartı → alt sorunun özeti → yaş grubunun özeti.
 // Kart hep tek satır yüksekliğinde kalır; dağılımın tamamı "Tümünü gör" ile alttan açılır.
+// 1.6.1: Kalıcı alt sorular (takım, iş alanı, platform) bir kez sorulur; sonra son cevap kendiliğinden gider,
+//        kartın yerine "Tuttuğun takım: Galatasaray · Değiştir" satırı kalır. Değiştir bu an için geçerlidir;
+//        "Bundan sonra da …" bağlantısı kalıcı cevabı da değiştirir.
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -15,6 +18,8 @@ import {
   dismissCard,
   fetchAgeToday,
   fetchSubStats,
+  getStickyAnswer,
+  setStickyAnswer,
   subLabel,
   SUBS,
   type AgeToday,
@@ -126,6 +131,18 @@ function ChipsCard({
   );
 }
 
+// Kalıcı cevap satırı: "⚽ Tuttuğun takım: Galatasaray · Değiştir"
+function StickyLine({ label, value, change, onChange }: { label: string; value: string; change: string; onChange: () => void }) {
+  return (
+    <Pressable style={[st.card, st.sticky]} onPress={onChange} accessibilityRole="button">
+      <Text style={st.stickyText} numberOfLines={1}>
+        {label}: <Text style={st.stickyValue}>{value}</Text>
+      </Text>
+      <Text style={st.more}>{change}</Text>
+    </Pressable>
+  );
+}
+
 function SummaryCard({ kicker, text, more, onMore }: { kicker: string; text: string; more?: string; onMore?: () => void }) {
   return (
     <Pressable style={[st.card, st.summary]} onPress={onMore} disabled={!onMore} accessibilityRole={onMore ? 'button' : undefined}>
@@ -182,6 +199,12 @@ export function ResultExtraCard({
   const [segOk, setSegOk] = useState(false);
   const [bonus, setBonus] = useState(false);
   const [sheet, setSheet] = useState<'sub' | 'age' | null>(null);
+  // 1.6.1: kalıcı soru
+  const sticky = !!sub?.sticky;
+  const [stickyKey, setStickyKey] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const [onceKey, setOnceKey] = useState<string | null>(null); // "yalnızca bu sefer" seçimi
 
   useEffect(() => {
     let alive = true;
@@ -191,13 +214,24 @@ export function ResultExtraCard({
       setSubLoaded(true);
       return;
     }
-    fetchSubStats(activityId)
-      .then((s) => {
-        if (!alive) return;
-        setStats(s);
+    setEditing(false);
+    setJustSaved(false);
+    setOnceKey(null);
+    (async () => {
+      const [s, k] = await Promise.all([fetchSubStats(activityId), sub.sticky ? getStickyAnswer(activityId) : Promise.resolve(null)]);
+      if (!alive) return;
+      setStickyKey(k);
+      // Kalıcı soru daha önce cevaplandıysa bugün sormadan son cevabı gönder
+      if (k && s && !s.mine) {
+        setStats({ total: s.total + 1, mine: k, rows: s.rows });
         setSubLoaded(true);
-      })
-      .catch(() => alive && setSubLoaded(true));
+        const s2 = await answerSub(activityId, k);
+        if (alive && s2) setStats(s2);
+        return;
+      }
+      setStats(s);
+      setSubLoaded(true);
+    })().catch(() => alive && setSubLoaded(true));
     return () => {
       alive = false;
     };
@@ -230,8 +264,27 @@ export function ResultExtraCard({
     // Önce ekranda göster, sonra sunucudan gelen gerçek dağılımla güncelle
     setStats((prev) => ({ total: (prev?.total ?? 0) + 1, mine: key, rows: null }));
     onSubAnswered?.();
+    if (sticky) {
+      if (!stickyKey) {
+        // İlk cevap: kalıcı olarak sakla
+        setStickyKey(key);
+        setJustSaved(true);
+        setStickyAnswer(activityId, key).catch(() => {});
+      } else {
+        // "Değiştir": yalnızca bu an için; kalıcı cevap aynı kalır
+        setOnceKey(key !== stickyKey ? key : null);
+      }
+      setEditing(false);
+    }
     const s = await answerSub(activityId, key);
     if (s) setStats(s);
+  }
+
+  function keepForever(key: string) {
+    Haptics.selectionAsync().catch(() => {});
+    setStickyKey(key);
+    setOnceKey(null);
+    setStickyAnswer(activityId, key).catch(() => {});
   }
 
   function pickAge(a: string) {
@@ -239,6 +292,20 @@ export function ResultExtraCard({
     claimAgeBonus()
       .then((ok) => ok && setBonus(true))
       .catch(() => {});
+  }
+
+  // 1a) Kalıcı soru "Değiştir" ile açıldı
+  if (sub && sticky && editing) {
+    return (
+      <ChipsCard
+        kicker={(T ? sub.group.tr : sub.group.en).toLocaleUpperCase(T ? 'tr-TR' : 'en-US')}
+        title={T ? sub.q.tr : sub.q.en}
+        options={sub.options.map((o) => ({ key: o.key, label: (o.key === (stats?.mine ?? stickyKey) ? '✓ ' : '') + (T ? o.tr : o.en) }))}
+        note={T ? 'Seçtiğin cevap bu an için geçerli olur.' : 'Your pick applies to this moment.'}
+        onPick={pickSub}
+        onDismiss={() => setEditing(false)}
+      />
+    );
   }
 
   // 1) Alt soru (bugün bu aktivite için cevaplanmadıysa)
@@ -289,9 +356,38 @@ export function ResultExtraCard({
   // 4) Alt sorunun özeti
   if (sub && stats?.mine) {
     const rows = stats.rows;
+    // 1.6.1: kalıcı soruda önce cevap satırı (Değiştir), sonra özet
+    const stickyHead =
+      sticky && stickyKey ? (
+        <>
+          <StickyLine
+            label={T ? sub.q.tr.replace(/\?$/, '') : sub.q.en.replace(/\?$/, '')}
+            value={subLabel(activityId, onceKey ?? stats.mine, lang)}
+            change={T ? 'Değiştir' : 'Change'}
+            onChange={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setEditing(true);
+            }}
+          />
+          {justSaved ? (
+            <Text style={st.saved}>{T ? '✓ Kaydedildi. Bir dahaki sefere sormayacağız.' : '✓ Saved. We won’t ask next time.'}</Text>
+          ) : null}
+          {onceKey ? (
+            <Pressable onPress={() => keepForever(onceKey)} hitSlop={6} accessibilityRole="button">
+              <Text style={st.forever}>
+                {T ? 'Yalnızca bu sefer mi? ' : 'Just this time? '}
+                <Text style={st.foreverLink}>
+                  {T ? `Bundan sonra da ${subLabel(activityId, onceKey, lang)}` : `Always ${subLabel(activityId, onceKey, lang)}`}
+                </Text>
+              </Text>
+            </Pressable>
+          ) : null}
+        </>
+      ) : null;
     const top = rows && rows.length ? rows[0] : null;
     const group = T ? sub.group.tr : sub.group.en;
     if (!top) {
+      if (stickyHead) return stickyHead;
       return (
         <PendingLine
           picked={subLabel(activityId, stats.mine, lang)}
@@ -301,6 +397,7 @@ export function ResultExtraCard({
     }
     return (
       <>
+        {stickyHead}
         <SummaryCard
           kicker={group.toLocaleUpperCase(T ? 'tr-TR' : 'en-US')}
           text={
@@ -424,6 +521,12 @@ const st = StyleSheet.create({
     borderBottomLeftRadius: 14,
   },
   moreHintText: { fontFamily: F.bold, fontSize: 22, lineHeight: 24, color: ACCENT },
+  sticky: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11, paddingRight: 14, borderRadius: 16 },
+  stickyText: { flex: 1, fontFamily: F.medium, fontSize: 14, color: MUTED },
+  stickyValue: { fontFamily: F.bold, color: INK },
+  saved: { fontFamily: F.bold, fontSize: 12.5, color: '#1E8E5A', marginTop: 6, marginLeft: 4 },
+  forever: { fontFamily: F.regular, fontSize: 12.5, color: MUTED, marginTop: 6, marginLeft: 4 },
+  foreverLink: { fontFamily: F.bold, color: ACCENT },
   pending: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingRight: 14, borderRadius: 16 },
   pendingPick: { flexShrink: 0, maxWidth: '45%', fontFamily: F.bold, fontSize: 14, color: INK },
   pendingText: { flex: 1, fontFamily: F.regular, fontSize: 12.5, lineHeight: 16, color: MUTED },

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Şu An",
     "slug": "aktivite-app",
-    "version": "1.6.0",
+    "version": "1.6.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "aktiviteapp",
@@ -77,9 +77,7 @@
       "tr": "./languages/tr.json",
       "en": "./languages/en.json"
     },
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
+    "runtimeVersion": "1.6.0",
     "updates": {
       "url": "https://u.expo.dev/2baa48ab-96b0-43c5-b7a0-a9c9e38e7a13"
     }

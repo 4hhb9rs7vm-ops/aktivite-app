@@ -7,7 +7,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ensureSession, supabase } from '@/lib/supabase';
 import { istanbulToday } from '@/lib/dailyQuestion';
 
-export type ReactionBox = { open: boolean; left: number; ask: boolean }; // ask: soru tepkisini cevaplayabilecek biri var mı
+// ask: soru tepkisi açık mı. 1.6.1 onlyAsk: bugün bu anı başka seçen yok; yalnızca soru sorulabilir (soru bekler, sonra gelen cevaplar)
+export type ReactionBox = { open: boolean; left: number; ask: boolean; onlyAsk: boolean };
 export type ReactionItem = { id: number; activity: string; key: string; reply: string | null };
 export type MyReactions = { got: ReactionItem[]; answers: ReactionItem[] };
 export type SendResult = { ok: true; sent: number; left: number } | { ok: false; error: string };
@@ -50,7 +51,7 @@ export async function fetchReactionBox(activityId: string): Promise<ReactionBox 
     const { data, error } = await supabase.rpc('get_reaction_box', { p_activity: activityId });
     if (error || !data) return null;
     const d = data as any;
-    return { open: d.open === true, left: Number(d.left) || 0, ask: d.ask !== false };
+    return { open: d.open === true, left: Number(d.left) || 0, ask: d.ask !== false, onlyAsk: d.only_ask === true };
   } catch {
     return null;
   }

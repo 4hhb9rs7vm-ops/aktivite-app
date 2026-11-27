@@ -43,7 +43,7 @@ import {
 } from '@/lib/dailyQuestion';
 import { DailyResultReveal } from '@/components/DailyResultReveal';
 import { scheduleResultNotification } from '@/lib/notifications';
-import { acceptNotifAsk, canAskNotif, noteNotifAsk } from '@/lib/notifAsk';
+import { acceptNotifAsk, canAskNotif, noteNotifAsk, noteNotifDeclined } from '@/lib/notifAsk';
 import { registerPushToken } from '@/lib/ask';
 import { track } from '@/lib/analytics';
 import { checkBadges } from '@/lib/badges';
@@ -268,6 +268,7 @@ export function PollsTab({ lang, topInset, bottomSpace }: Props) {
   function onNotifNo() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     track('notif_ask_answer', { answer: 'later' });
+    noteNotifDeclined().catch(() => {});
     setAskNotif('no');
   }
 

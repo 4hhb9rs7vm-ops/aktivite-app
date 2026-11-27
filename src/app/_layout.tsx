@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -13,18 +13,34 @@ import { BadgeCelebration } from '@/components/BadgeCelebration';
 import { CampusLeagueHost } from '@/components/CampusLeague';
 import { BonusMomentHost } from '@/components/Prediction';
 import { openStore } from '@/lib/store';
+import { bootUpdate } from '@/lib/bootUpdate';
 
 // Yerel açılış ekranı (lacivert zemin + logo), ana ekran hazır olana kadar açık kalır.
 // Kapatma işi src/app/index.tsx içinde, yazı tipleri ve veriler yüklenince yapılır.
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {
+  // 1.6.2: ilk açılışta, ekran açılmadan önce güncel kod var mı bakılır (bkz. lib/bootUpdate.ts)
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    bootUpdate()
+      .then((reloading) => {
+        if (alive && !reloading) setReady(true);
+      })
+      .catch(() => alive && setReady(true));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   useEffect(() => {
     initFirstRun().catch(() => {}); // 1.5.4 (26): ilk gün sakin akış için kurulum günü (önce bu okunmalı)
-    // Güvenlik ağı: bir şey ters giderse açılış ekranı en geç 6 saniyede kapansın
+    // Güvenlik ağı: bir şey ters giderse açılış ekranı en geç 9 saniyede kapansın
+    // (1.6.2: ilk açılıştaki güncelleme kontrolü en fazla 5 saniye sürer)
     const fallback = setTimeout(() => {
       SplashScreen.hideAsync().catch(() => {});
-    }, 6000);
+    }, 9000);
 
     // Ölçüm: açılışı kaydet, arka plandan dönüşleri izle
     startAnalytics();
@@ -81,6 +97,8 @@ export default function RootLayout() {
       notifSub?.remove();
     };
   }, []);
+
+  if (!ready) return null; // açılış ekranı açık kalır
 
   return (
     <ThemeProvider value={DefaultTheme}>

@@ -10,6 +10,9 @@ import * as Haptics from 'expo-haptics';
 import type { Lang } from '@/lib/i18n';
 import { dismissPlanToday, getPlans, getPlanStatus, istanbulHour, planByKey, planDismissedToday, setPlan, type PlanStatus } from '@/lib/plan';
 
+// Kartta önce en sık 5 plan; kalanlar "Diğer" ile açılır (kart ekranı aşağı itmesin)
+const TOP_PLANS = ['tv', 'friends', 'dining', 'sleep', 'study'];
+
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
 const PEACH = '#F4B88A';
@@ -24,6 +27,7 @@ const TEXT = {
     later: 'Akşam belli olacak 👀',
     note: "Akşam 21:00'de, bu planı yapanların ne kadarının gerçekten yaptığını göreceksin.",
     change: 'Değiştir',
+    more: 'Diğer ▾',
     close: 'Kapat',
     eveDo: 'Şu an bunu yapıyorum',
     eveSub: 'Seç, senin gibi planına uyanlarla aynı anda ol.',
@@ -38,6 +42,7 @@ const TEXT = {
     later: 'We’ll know tonight 👀',
     note: 'At 9 PM you’ll see how many people with this plan actually did it.',
     change: 'Change',
+    more: 'More ▾',
     close: 'Close',
     eveDo: 'Doing this right now',
     eveSub: 'Pick it and join people sticking to their plan.',
@@ -60,6 +65,7 @@ export function PlanHomeCard({ lang, active, currentActivityId, onPick, style }:
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [hour, setHour] = useState(istanbulHour());
+  const [showAll, setShowAll] = useState(false);
 
   useEffect(() => {
     if (!active) return;
@@ -146,12 +152,8 @@ export function PlanHomeCard({ lang, active, currentActivityId, onPick, style }:
           </Pressable>
         </View>
         <Text style={styles.title}>{`${mine.emoji} ${name(mine)}`}</Text>
-        {mine.activities.length ? (
-          <>
-            <Text style={styles.sub}>{status.pct !== null ? tx.pct(status.pct) : tx.later}</Text>
-            <Text style={styles.note}>{tx.note}</Text>
-          </>
-        ) : null}
+        {mine.key !== 'unknown' ? <Text style={styles.sub}>{status.pct !== null ? tx.pct(status.pct) : tx.later}</Text> : null}
+        {mine.activities.length ? <Text style={styles.note}>{tx.note}</Text> : null}
       </View>
     );
   }
@@ -171,7 +173,10 @@ export function PlanHomeCard({ lang, active, currentActivityId, onPick, style }:
       <Text style={styles.title}>{tx.ask}</Text>
       <Text style={styles.sub}>{tx.askSub}</Text>
       <View style={styles.chips}>
-        {plans.map((p) => (
+        {(showAll || (status.plan && !TOP_PLANS.includes(status.plan))
+          ? plans
+          : plans.filter((p) => TOP_PLANS.includes(p.key))
+        ).map((p) => (
           <Pressable
             key={p.key}
             onPress={() => choose(p.key)}
@@ -186,6 +191,18 @@ export function PlanHomeCard({ lang, active, currentActivityId, onPick, style }:
             )}
           </Pressable>
         ))}
+        {!showAll && !(status.plan && !TOP_PLANS.includes(status.plan)) && plans.some((p) => !TOP_PLANS.includes(p.key)) ? (
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setShowAll(true);
+            }}
+            style={({ pressed }) => [styles.chip, styles.chipMore, pressed && { opacity: 0.85 }]}
+            accessibilityRole="button"
+          >
+            <Text style={[styles.chipText, { color: PEACH }]}>{tx.more}</Text>
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
@@ -213,6 +230,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chipOn: { backgroundColor: PEACH, borderColor: PEACH },
+  chipMore: { backgroundColor: 'transparent', borderStyle: 'dashed' },
   chipText: { fontFamily: F.bold, fontSize: 13.5, color: '#ffffff' },
   btn: { backgroundColor: PEACH, borderRadius: 12, paddingVertical: 10, alignItems: 'center', marginTop: 12 },
   btnText: { fontFamily: F.bold, fontSize: 14, color: NAVY },

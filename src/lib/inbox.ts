@@ -197,7 +197,7 @@ export type InboxItem =
       more: boolean;
       // 1.6.3: sorunun sorulduğu gün ve cevaplar cevaba göre gruplu (n: o cevabı veren kişi sayısı)
       oday: string | null;
-      groups: { reply: string; n: number; id: number | null; tags: Tags }[];
+      groups: { reply: string; n: number; id: number | null; tags: Tags; offered: boolean }[];
     };
 // 1.6.0c: akşam özeti (21:00 sonrası): o gün seçtiğin anda en çok bırakılan tepki
 export type InboxSummary = { activity: string; key: string };
@@ -270,6 +270,7 @@ function parseItem(v: any): InboxItem | null {
           n: Number(g?.n) || 0,
           id: Number(g?.id) > 0 ? Number(g.id) : null,
           tags: parseTags(g?.tags),
+          offered: g?.offered === true, // 1.6.3b: bu cevabı verenlerin hepsine teklif gitti ya da arkadaşsınız
         }))
         .filter((g: { reply: string; n: number }) => g.reply && g.n > 0),
     };

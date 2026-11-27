@@ -861,7 +861,7 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
           <View style={styles.answers}>
             {groups.map((g) => {
               const k = `${item.oday}:${item.activity}:${item.key}:${g.reply}`;
-              const st = groupSt[k];
+              const st = groupSt[k] ?? (g.offered ? 'sent' : undefined);
               return (
                 <View key={g.reply} style={styles.gRow}>
                   <View style={styles.ansRow}>

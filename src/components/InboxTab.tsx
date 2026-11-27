@@ -16,7 +16,7 @@ import { dayLabel, istanbulToday, istanbulYesterday } from '@/lib/dailyQuestion'
 import { BADGE_BY_ID, badgeName, checkBadges, getEarnedBadges, onBadgesChanged, type BadgeId } from '@/lib/badges';
 import { fetchSelamLive, hasSentSelam, receivedSelamTotal, sendSelam } from '@/lib/selam';
 import { track } from '@/lib/analytics';
-import { findReaction, type CatOption, type CatReaction } from '@/lib/catalog';
+import { findReaction, repliesNow, type CatOption, type CatReaction } from '@/lib/catalog';
 import { replyReaction } from '@/lib/reactions';
 import {
   clockOf,
@@ -47,8 +47,11 @@ import {
 import { BadgesTab } from '@/components/BadgesTab';
 import { requestNotificationPermission } from '@/lib/notifications';
 import { registerPushToken } from '@/lib/ask';
-import { friendOfferStates, offerFriend, offerFriendGroup, type OfferState } from '@/lib/friends';
+import { friendOfferStates, getIncomingOffers, offerFriend, offerFriendGroup, type IncomingOffer, type OfferState } from '@/lib/friends';
 import { FriendProfileSheet } from '@/components/FriendProfileSheet';
+import { NotifNudge } from '@/components/NotifNudge';
+import type { ActivityInfo } from '@/components/FriendsTab';
+import { getFriendThreads, threadNew, type FmsgThreadRow } from '@/lib/friendMsgs';
 import { planByKey } from '@/lib/plan';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
@@ -62,7 +65,7 @@ const BG = '#F6F7FB';
 const TEXT = {
   tr: {
     title: 'Mesaj kutusu',
-    sub: 'Aynı anda aynı şeyi yapanlardan',
+    sub: 'Arkadaşlarından ve aynı anı yaşayanlardan',
     since: 'İLK GÜNDEN BERİ',
     days: (n: number) => (n <= 1 ? 'Bugün geldin' : `${n} gündür buradasın`),
     selam: 'selam',
@@ -70,6 +73,26 @@ const TEXT = {
     badges: 'rozet',
     today: 'BUGÜN',
     yesterday: 'DÜN',
+    yesterdayShort: 'Dün',
+    thKick: 'ARKADAŞLARIN',
+    momentsKick: 'ANLARDAN',
+    thMore: (n: number) => `${n} sohbet daha`,
+    thYou: 'Sen',
+    thSomeone: 'Bir arkadaşın',
+    thWait: 'Cevap bekliyor',
+    thStart: 'Bir arkadaşına yaz',
+    thStartSub: (n: number, a: number) => `${n} arkadaşın var${a ? ` · ${a === 1 ? 'biri' : `${a} kişi`} şu an bir anda` : ''}`,
+    thYaz: 'Yaz',
+    incKick: 'ARKADAŞLIK TEKLİFLERİ',
+    incTitle: '👀 Seninle arkadaş olmak istiyor',
+    incNote: '2 gün içinde cevap verebilirsin. Hayır dersen ona bir şey söylenmez.',
+    incSentPre: 'Sana ',
+    incSentPost: ' bıraktı.',
+    incSaidPre: 'Sana ',
+    incSaidPost: ' dedi.',
+    fmTitle: (n: number) => `Arkadaşlarından ${n} yeni mesaj`,
+    fmSub: (names: string) => `${names} · Arkadaşlar'da aç ›`,
+    thNew: (n: number) => (n === 1 ? '1 yeni mesaj' : `${n} yeni mesaj`),
     gotPre: 'Aynı anı seçen biri sana ',
     gotPost: ' bıraktı.',
     askOne: 'Aynı anı seçen biri soruyor: ',
@@ -133,8 +156,11 @@ const TEXT = {
     fInSub: 'Sen de evet dersen hemen arkadaş olursunuz. Hayır dersen ona bir şey söylenmez.',
     fLinkIn: '👀 Arkadaş olmak istiyor',
     fYes: 'Evet, arkadaş olalım',
-    fNo: 'Şimdi değil',
+    fNo: 'Hayır',
     fWait: '⏳ Arkadaşlık teklifin hazır',
+    nFriend: '🔔 Kabul edince haber verelim mi?',
+    nFriendSub: 'Bildirim kapalıyken öğrenemezsin. 23:00–08:00 sessiz.',
+    nFriendOk: '✓ Tamam, kabul edince haber vereceğiz.',
     fWaitSub: 'O da evet derse ikinize de haber vereceğiz. Demezse kimse bir şey öğrenmez.',
     fFriends: '🤝 Artık arkadaşsınız',
     fMatched: (n: string) => `🎉 ${n} ile artık arkadaşsınız. Arkadaşlar sekmesinde onu görebilirsin.`,
@@ -153,7 +179,7 @@ const TEXT = {
   },
   en: {
     title: 'Inbox',
-    sub: 'From people doing the same thing at the same time',
+    sub: 'From your friends and people in the same moment',
     since: 'SINCE DAY ONE',
     days: (n: number) => (n <= 1 ? 'You joined today' : `Here for ${n} days`),
     selam: 'hellos',
@@ -161,6 +187,26 @@ const TEXT = {
     badges: 'badges',
     today: 'TODAY',
     yesterday: 'YESTERDAY',
+    yesterdayShort: 'Yesterday',
+    thKick: 'YOUR FRIENDS',
+    momentsKick: 'FROM MOMENTS',
+    thMore: (n: number) => `${n} more chat${n === 1 ? '' : 's'}`,
+    thYou: 'You',
+    thSomeone: 'A friend',
+    thWait: 'Waiting for you',
+    thStart: 'Write to a friend',
+    thStartSub: (n: number, a: number) => `${n} friend${n === 1 ? '' : 's'}${a ? ` · ${a} in a moment now` : ''}`,
+    thYaz: 'Write',
+    incKick: 'FRIEND REQUESTS',
+    incTitle: '👀 Wants to be friends with you',
+    incNote: "You have 2 days to answer. If you say no, they won't be told.",
+    incSentPre: 'Left you ',
+    incSentPost: '.',
+    incSaidPre: 'Said ',
+    incSaidPost: ' to you.',
+    fmTitle: (n: number) => `${n} new message${n === 1 ? '' : 's'} from friends`,
+    fmSub: (names: string) => `${names} · Open in Friends ›`,
+    thNew: (n: number) => (n === 1 ? '1 new message' : `${n} new messages`),
     gotPre: 'Someone in the same moment left you ',
     gotPost: '.',
     askOne: 'Someone in the same moment asks: ',
@@ -220,8 +266,11 @@ const TEXT = {
     fInSub: 'Say yes and you’re friends right away. If you say no, they won’t be told.',
     fLinkIn: '👀 Wants to be friends',
     fYes: 'Yes, let’s be friends',
-    fNo: 'Not now',
+    fNo: 'No',
     fWait: '⏳ Your friend offer is ready',
+    nFriend: '🔔 Want us to tell you when they accept?',
+    nFriendSub: "You won't find out with notifications off. Quiet 23:00–08:00.",
+    nFriendOk: "✓ Done, we'll let you know when they accept.",
     fWaitSub: 'If they say yes too, we’ll tell you both. If they don’t, nobody finds out.',
     fFriends: '🤝 You’re friends now',
     fMatched: (n: string) => `🎉 You and ${n} are friends now. See them in Friends.`,
@@ -242,18 +291,52 @@ const TEXT = {
 
 const label = (o: { tr: string; en: string }, lang: Lang) => ((lang as string) === 'tr' ? o.tr : o.en);
 const rx = (r: CatReaction, lang: Lang) => `${r.emoji} ${label(r, lang)}`;
+// 1.6.4e: teklif gönderenin mesleği (arkadaş profilindeki seçim)
+const OCC: Record<string, { tr: string; en: string }> = {
+  student: { tr: 'Öğrenci', en: 'Student' },
+  uni: { tr: 'Öğrenci', en: 'Student' },
+  worker: { tr: 'Çalışan', en: 'Working' },
+  both: { tr: 'Çalışan öğrenci', en: 'Working student' },
+  home: { tr: 'Evdeki biri', en: 'At home' },
+};
 
 type Props = {
   lang: Lang;
   topInset: number;
   bottomSpace: number;
+  bottomInset?: number;
   showBadges: boolean; // rozetler yalnızca anketlerin açık olduğu dillerde
   onOpenNow: () => void;
   onOpenPolls: () => void;
+  // 1.6.4c: arkadaş sohbetleri
+  myActivityId?: string | null;
+  activityInfo?: (id: string) => ActivityInfo | null;
+  onPickActivity?: (id: string) => void;
+  onOpenFriends?: () => void;
 };
 
-export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, onOpenPolls }: Props) {
+export function InboxTab({
+  lang,
+  topInset,
+  bottomSpace,
+  bottomInset = 0,
+  showBadges,
+  onOpenNow,
+  onOpenPolls,
+  myActivityId = null,
+  activityInfo,
+  onPickActivity,
+  onOpenFriends,
+}: Props) {
   const tx = (lang as string) === 'tr' ? TEXT.tr : TEXT.en;
+  const tr = (lang as string) === 'tr';
+  // 1.6.4c: arkadaş sohbetleri (en üstte)
+  const [threads, setThreads] = useState<FmsgThreadRow[] | null>(null);
+  const newThreads = (threads ?? []).filter((x) => threadNew(x) > 0);
+  const newCount = newThreads.reduce((n, x) => n + threadNew(x), 0);
+  // 1.6.4e: bana gelen arkadaşlık teklifleri (en üstte)
+  const [incoming, setIncoming] = useState<IncomingOffer[]>([]);
+  const incomingIds = new Set(incoming.map((x) => x.event));
   const [days, setDays] = useState<InboxDay2[] | null>(null);
   const [more, setMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -283,6 +366,7 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
   const [offerMsg, setOfferMsg] = useState<Record<number, string>>({});
   const [profileFor, setProfileFor] = useState<number | null>(null);
   const [matched, setMatched] = useState<string | null>(null);
+  const [nudgeAt, setNudgeAt] = useState<string | null>(null); // 1.6.4b: son teklifin altında bildirim sorusu
   // 1.6.3: toplu teklif durumu (anahtar: gün:an:soru:cevap) ve profil adımından sonra tekrar denenecek grup
   const [groupSt, setGroupSt] = useState<Record<string, 'sent' | 'none' | string>>({});
   const [groupProfile, setGroupProfile] = useState<{ day: string; activity: string; key: string; reply: string } | null>(null);
@@ -320,9 +404,25 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
     }
   }, []);
 
+  const loadThreads = useCallback(async () => {
+    const [rows, inc] = await Promise.all([getFriendThreads(), getIncomingOffers()]);
+    if (!alive.current) return;
+    if (rows) setThreads(rows);
+    if (inc) {
+      setIncoming(inc);
+      // Kartlar bu teklifleri de "gelen teklif" olarak bilsin (cevaplanınca ikisi birlikte güncellenir)
+      setOffers((o) => {
+        const next = { ...o };
+        for (const x of inc) if (!next[x.event]) next[x.event] = 'incoming';
+        return next;
+      });
+    }
+  }, []);
+
   useEffect(() => {
     alive.current = true;
     load();
+    loadThreads();
     getNotifyMode().then((m) => alive.current && setNMode(m)).catch(() => {});
     (async () => {
       const live = await fetchSelamLive().catch(() => null);
@@ -337,14 +437,17 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
         .catch(() => {});
     });
     const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') load();
+      if (s === 'active') {
+        load();
+        loadThreads();
+      }
     });
     return () => {
       alive.current = false;
       off();
       sub.remove();
     };
-  }, [load]);
+  }, [load, loadThreads]);
 
   // Son 2 günün karşılıklı kartları: bana gelene karşılık verdiklerim ve benimkine karşılık gelenler
   async function loadOffers(ds: InboxDay2[]) {
@@ -378,6 +481,7 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
         setMatched(r.name);
       }
       setOffers((o) => ({ ...o, [id]: !yes ? 'skipped' : r.matched ? 'friends' : 'waiting' }));
+      if (yes && !r.matched) setNudgeAt(`f${id}`);
       return;
     }
     if (r.error === 'profile') {
@@ -406,6 +510,7 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
         setMatched(r.matched.join(', '));
       }
       setGroupSt((g) => ({ ...g, [k]: 'sent' }));
+      setNudgeAt(`G${k}`);
       return;
     }
     if (r.error === 'profile') {
@@ -649,17 +754,85 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
     );
   }
 
+  // 1.6.4e: en üstteki teklif kartı
+  function IncomingCard({ x }: { x: IncomingOffer }) {
+    const r = findReaction(x.activity, x.key);
+    const st = offers[x.event];
+    const rep = r && x.reply ? r.replies?.find((o) => o.key === x.reply) : null;
+    const occ = x.occ ? OCC[x.occ] : null;
+    return (
+      <View style={styles.incCard}>
+        <Text style={styles.when}>
+          {clockOf(x.at)}
+          <Text style={styles.whenSoft}>{`  ·  ${momentLabel(x.activity, lang)}`}</Text>
+        </Text>
+        {r ? (
+          <Text style={styles.incMsg}>
+            {x.theySent ? tx.incSentPre : tx.incSaidPre}
+            <Text style={styles.b}>{x.theySent ? rx(r, lang) : rep ? label(rep, lang) : rx(r, lang)}</Text>
+            {x.theySent ? tx.incSentPost : tx.incSaidPost}
+          </Text>
+        ) : null}
+        {occ ? <Tags list={[(lang as string) === 'tr' ? occ.tr : occ.en]} /> : null}
+        {st === 'friends' ? (
+          <Text style={styles.done}>{tx.fFriends}</Text>
+        ) : (
+          <>
+            <Text style={styles.incTitle}>{tx.incTitle}</Text>
+            {offerMsg[x.event] ? (
+              <Text style={styles.fMsg}>{offerMsg[x.event]}</Text>
+            ) : (
+              <View style={styles.fBtns}>
+                <Pressable
+                  onPress={() => answerOffer(x.event, true)}
+                  disabled={busy !== null}
+                  style={({ pressed }) => [styles.fYes, styles.fYesIn, pressed && { opacity: 0.85 }]}
+                  accessibilityRole="button"
+                >
+                  {busy === `f${x.event}` ? <ActivityIndicator size="small" color={NAVY} /> : <Text style={[styles.fYesText, { color: NAVY }]}>{tx.fYes}</Text>}
+                </Pressable>
+                <Pressable
+                  onPress={() => answerOffer(x.event, false)}
+                  disabled={busy !== null}
+                  style={({ pressed }) => [styles.fNo, pressed && { opacity: 0.85 }]}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.fNoText}>{tx.fNo}</Text>
+                </Pressable>
+              </View>
+            )}
+            <Text style={styles.incNote}>{tx.incNote}</Text>
+          </>
+        )}
+      </View>
+    );
+  }
+
   // 1.6.1: karşılıklı kartın altında arkadaşlık sorusu
   function FriendAsk({ id }: { id: number }) {
     const st = offers[id];
     if (!st || st === 'skipped') return null;
+    if (incomingIds.has(id)) return null; // 1.6.4e: en üstte gösteriliyor
     if (st === 'friends') return <Text style={styles.done}>{tx.fFriends}</Text>;
     if (st === 'waiting')
       return (
-        <View style={styles.fWait}>
-          <Text style={styles.fWaitTitle}>{tx.fWait}</Text>
-          <Text style={styles.fWaitSub}>{tx.fWaitSub}</Text>
-        </View>
+        <>
+          <View style={styles.fWait}>
+            <Text style={styles.fWaitTitle}>{tx.fWait}</Text>
+            <Text style={styles.fWaitSub}>{tx.fWaitSub}</Text>
+          </View>
+          {nudgeAt === `f${id}` ? (
+            <NotifNudge
+          id={nudgeAt ?? ''}
+          source="friend"
+          title={tx.nFriend}
+          sub={tx.nFriendSub}
+          okText={tx.nFriendOk}
+          lang={lang}
+          style={{ marginTop: 10 }}
+        />
+          ) : null}
+        </>
       );
     const incoming = st === 'incoming';
     return (
@@ -757,7 +930,7 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
           </Text>
           <Tags list={tagLabels(item.tags, lang)} />
           {r.replies?.length ? (
-            <Chips options={r.replies} chosen={item.reply} id={id} onPick={(k) => answerGot(day, item.id, k)} />
+            <Chips options={item.reply ? r.replies : repliesNow(r) ?? r.replies} chosen={item.reply} id={id} onPick={(k) => answerGot(day, item.id, k)} />
           ) : null}
           {item.reply ? <Text style={styles.done}>{tx.doneGot}</Text> : null}
           {item.reply && item.close ? <Text style={styles.closeLine}>{tx.closedGot(CLOSE_EMOJI[item.close])}</Text> : null}
@@ -784,7 +957,12 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
               <Text style={styles.b}>{rx(r, lang)}</Text>
             </Text>
             {r.replies?.length ? (
-              <Chips options={r.replies} chosen={item.reply} id={id} onPick={(k) => answerAsk(day, item.activity, item.key, k)} />
+              <Chips
+                options={item.reply ? r.replies : repliesNow(r) ?? r.replies}
+                chosen={item.reply}
+                id={id}
+                onPick={(k) => answerAsk(day, item.activity, item.key, k)}
+              />
             ) : null}
             {item.reply ? <Text style={styles.done}>{tx.doneAsk}</Text> : null}
             {item.reply ? <Others list={item.others} r={r} /> : null}
@@ -881,6 +1059,17 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
                       </Text>
                     )}
                   </View>
+                  {(nudgeAt === `G${k}` || (g.id && nudgeAt === `f${g.id}` && g.n === 1)) ? (
+                    <NotifNudge
+                      id={nudgeAt ?? ''}
+          source="friend"
+                      title={tx.nFriend}
+                      sub={tx.nFriendSub}
+                      okText={tx.nFriendOk}
+                      lang={lang}
+                      style={{ marginTop: 10 }}
+                    />
+                  ) : null}
                   {g.n > 1 && offerable ? (
                     st ? (
                       <Text style={styles.gDone}>{st === 'sent' ? tx.gSent : st === 'none' ? tx.gNone : st}</Text>
@@ -930,6 +1119,9 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
   const ordered = (d: InboxDay2) =>
     d.day !== today ? d.items : [...d.items.filter((it) => isWaiting(it, d.day)), ...d.items.filter((it) => !isWaiting(it, d.day))];
 
+  // Cevaplanmamış ya da az önce arkadaş olunan teklifler (hayır denenler kaybolur)
+  const incomingOpen = incoming.filter((x) => offers[x.event] === 'incoming' || offers[x.event] === 'friends');
+
   return (
     <View style={{ flex: 1, backgroundColor: BG }}>
       <StatusBar style="dark" />
@@ -969,6 +1161,39 @@ export function InboxTab({ lang, topInset, bottomSpace, showBadges, onOpenNow, o
         ) : null}
         {nJust && !nDenied ? <Text style={styles.nDone}>{tx.nDone[nJust]}</Text> : null}
         {nDenied ? <Text style={styles.nDenied}>{tx.nDenied}</Text> : null}
+
+        {/* 1.6.4e: arkadaşlık teklifleri en üstte */}
+        {incomingOpen.length ? (
+          <>
+            <View style={styles.kickRow}>
+              <Text style={[styles.kick, { marginTop: 0, marginBottom: 0 }]}>{tx.incKick}</Text>
+              <View style={styles.kickNew}>
+                <Text style={styles.kickNewText}>{incomingOpen.length}</Text>
+              </View>
+            </View>
+            {incomingOpen.map((x) => (
+              <IncomingCard key={x.event} x={x} />
+            ))}
+          </>
+        ) : null}
+
+        {/* 1.6.4c: arkadaşlarından yeni mesaj varsa tek kart; sohbetler Arkadaşlar sekmesinde */}
+        {newThreads.length && onOpenFriends ? (
+          <Pressable onPress={onOpenFriends} style={({ pressed }) => [styles.fmCard, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+            <View style={styles.fmIcon}>
+              <Text style={{ fontSize: 18 }}>💬</Text>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.fmTitle}>{tx.fmTitle(newCount)}</Text>
+              <Text style={styles.fmSub} numberOfLines={1}>
+                {tx.fmSub(newThreads.map((x) => x.name || tx.thSomeone).slice(0, 3).join(', '))}
+              </Text>
+            </View>
+            <View style={styles.fmCnt}>
+              <Text style={styles.fmCntText}>{newCount > 9 ? '9+' : String(newCount)}</Text>
+            </View>
+          </Pressable>
+        ) : null}
 
         {days !== null && showWelcome ? (
           <View style={styles.wCard}>
@@ -1125,6 +1350,39 @@ function addDays(day: string, n: number): string {
 
 const styles = StyleSheet.create({
   title: { fontFamily: F.bold, fontSize: 28, letterSpacing: -0.6, color: NAVY },
+  // 1.6.4c: sohbetler
+  kick: { fontFamily: F.bold, fontSize: 11.5, letterSpacing: 0.9, color: '#7A7F94', marginTop: 16, marginBottom: 8, marginLeft: 2 },
+  thBox: { backgroundColor: '#ffffff', borderRadius: 20, overflow: 'hidden' },
+  thBoxNew: { borderWidth: 1.5, borderColor: PINK },
+  incCard: { backgroundColor: '#ffffff', borderRadius: 20, borderWidth: 1.5, borderColor: PEACH, paddingVertical: 13, paddingHorizontal: 14, marginBottom: 9 },
+  incMsg: { fontFamily: F.medium, fontSize: 15, lineHeight: 21, color: NAVY, marginTop: 4 },
+  incTitle: { fontFamily: F.bold, fontSize: 14.5, color: NAVY, marginTop: 10 },
+  incNote: { fontFamily: F.medium, fontSize: 11.5, color: '#9AA0B4', marginTop: 8, lineHeight: 16 },
+  fmCard: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#ffffff', borderRadius: 20, borderWidth: 1.5, borderColor: PINK, padding: 12, marginTop: 14 },
+  fmIcon: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#FDE8EF', alignItems: 'center', justifyContent: 'center' },
+  fmTitle: { fontFamily: F.bold, fontSize: 14.5, color: NAVY },
+  fmSub: { fontFamily: F.medium, fontSize: 13, color: '#5B6178', marginTop: 2 },
+  fmCnt: { backgroundColor: PINK, borderRadius: 11, minWidth: 22, height: 22, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
+  fmCntText: { fontFamily: F.bold, fontSize: 12, color: '#ffffff' },
+  kickRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 16, marginBottom: 8, marginLeft: 2 },
+  kickNew: { backgroundColor: PINK, borderRadius: 999, paddingVertical: 2, paddingHorizontal: 8 },
+  kickNewText: { fontFamily: F.bold, fontSize: 11, color: '#ffffff' },
+  thRow: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 11, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: '#F0F1F5' },
+  thLast: { borderBottomWidth: 0 },
+  thAct: { position: 'absolute', right: -3, bottom: -3, width: 19, height: 19, borderRadius: 10, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#ffffff' },
+  thName: { fontFamily: F.bold, fontSize: 14.5, color: NAVY },
+  thLine: { fontFamily: F.medium, fontSize: 13, color: '#5B6178', marginTop: 2 },
+  thLineB: { fontFamily: F.bold, color: NAVY },
+  thRight: { alignItems: 'flex-end', gap: 5 },
+  thTime: { fontFamily: F.medium, fontSize: 11.5, color: '#9AA0B4' },
+  thPill: { backgroundColor: PINK, borderRadius: 999, paddingVertical: 3, paddingHorizontal: 8 },
+  thPillText: { fontFamily: F.bold, fontSize: 11, color: '#ffffff' },
+  thDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: PINK },
+  thMore: { paddingVertical: 11, alignItems: 'center', borderTopWidth: 1, borderTopColor: '#F0F1F5' },
+  thMoreText: { fontFamily: F.bold, fontSize: 13, color: BRAND },
+  thStart: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#FFF4EA', alignItems: 'center', justifyContent: 'center' },
+  thYaz: { backgroundColor: PEACH, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 13 },
+  thYazText: { fontFamily: F.bold, fontSize: 13, color: NAVY },
   subtitle: { fontFamily: F.medium, fontSize: 13, color: '#7A7F94', marginTop: 2, marginBottom: 4 },
   day: { fontFamily: F.bold, fontSize: 11.5, letterSpacing: 0.9, color: '#7A7F94', marginTop: 16, marginBottom: 8, marginLeft: 2 },
   card: { backgroundColor: '#ffffff', borderRadius: 20, paddingVertical: 13, paddingHorizontal: 14, marginBottom: 9 },

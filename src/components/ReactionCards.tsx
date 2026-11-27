@@ -6,7 +6,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { Lang } from '@/lib/i18n';
 import { isTimedReaction, reactionsFor, type CatReaction } from '@/lib/catalog';
@@ -19,9 +18,7 @@ import {
   type AskStatus,
   type ReactionStats,
 } from '@/lib/reactions';
-import { hasNotificationPermission, requestNotificationPermission } from '@/lib/notifications';
-import { registerPushToken } from '@/lib/ask';
-import { getNotifyMode, setNotifyMode } from '@/lib/inbox';
+import { NotifNudge } from '@/components/NotifNudge';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
@@ -85,20 +82,6 @@ const TEXT = {
 
 const label = (r: { tr: string; en: string }, lang: Lang) => ((lang as string) === 'tr' ? r.tr : r.en);
 
-// 1.6.0b: tepki ya da soru gönderilince bildirim izni (yalnızca izni ya da Mesaj kutusu bildirimi olmayanlara).
-// "Şimdi değil" denirse 7 gün sorulmaz. Telefonun izin penceresi ancak "Haber ver"e basınca açılır.
-const PROMPT_SNOOZE_KEY = 'notify_prompt_snooze_v1';
-const PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
-async function shouldPromptNotify(): Promise<boolean> {
-  try {
-    const raw = await AsyncStorage.getItem(PROMPT_SNOOZE_KEY);
-    if (raw && Date.now() - Number(raw) < PROMPT_SNOOZE_MS) return false;
-  } catch {}
-  const [perm, mode] = await Promise.all([hasNotificationPermission().catch(() => false), getNotifyMode()]);
-  if (mode === undefined || mode === 'off') return false; // bağlantı yok ya da bilerek kapattı
-  return !(perm && mode);
-}
-
 export function ReactionBox({
   activityId,
   mood,
@@ -120,9 +103,8 @@ export function ReactionBox({
   const [stats, setStats] = useState<ReactionStats | null>(null);
   const [ask, setAsk] = useState<AskStatus | null>(null);
   const [askOpen, setAskOpen] = useState(true); // soru tepkisini cevaplayabilecek biri var mı (sunucu)
+  const [justSent, setJustSent] = useState(false); // bildirim sorusu yalnızca gönderdiği an
   const [onlyAsk, setOnlyAsk] = useState(false); // 1.6.1: tek başınaysan yalnızca soru (bekler, sonra gelen cevaplar)
-  const [prompt, setPrompt] = useState<'ask' | 'ok' | 'denied' | null>(null); // bildirim izni kartı
-  const [promptBusy, setPromptBusy] = useState(false);
   const all: CatReaction[] = reactionsFor(activityId, sent);
   // Soru tepkileri yalnızca yeni sürümü kullananlara gider; bugün bu anda öyle biri yoksa soru gösterilmez
   // Soru tepkisi en başta: karşılıklı etkileşimi o başlatıyor. 1.6.0c: ardından saatin tepkisi (Günaydın, İyi geceler…)
@@ -146,7 +128,7 @@ export function ReactionBox({
     setSent(null);
     setStats(null);
     setAsk(null);
-    setPrompt(null);
+    setJustSent(false);
     if (!reactionsFor(activityId).length) return;
     Promise.all([fetchReactionBox(activityId), sentReactionKey(activityId)])
       .then(([box, key]) => {
@@ -200,32 +182,13 @@ export function ReactionBox({
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         setNote(null);
         setSent(r.key);
+        setJustSent(true);
         onSent?.();
-        shouldPromptNotify()
-          .then((v) => v && setPrompt('ask'))
-          .catch(() => {});
       } else setNote(tx.full);
     } else if (res.error === 'once') setNote(tx.once);
     else if (res.error === 'limit') setNote(tx.limit);
     else if (res.error === 'closed' || res.error === 'key' || res.error === 'not_picked') setOpen(false);
     else setNote(tx.error);
-  }
-
-  async function acceptNotify() {
-    if (promptBusy) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setPromptBusy(true);
-    let ok = await hasNotificationPermission().catch(() => false);
-    if (!ok) ok = await requestNotificationPermission().catch(() => false);
-    if (ok) await registerPushToken(true).catch(() => {});
-    await setNotifyMode('instant'); // izin sonradan açılırsa da bildirim gelsin
-    setPromptBusy(false);
-    setPrompt(ok ? 'ok' : 'denied');
-  }
-
-  function declineNotify() {
-    AsyncStorage.setItem(PROMPT_SNOOZE_KEY, String(Date.now())).catch(() => {});
-    setPrompt(null);
   }
 
   if (!open || !list.length) return null;
@@ -254,28 +217,18 @@ export function ReactionBox({
             {isAsk ? tx.askedTo : tx.wentTo}
           </Text>
         </View>
-        {prompt === 'ask' ? (
-          <View style={styles.nCard}>
-            <Text style={styles.nTitle}>{isAsk ? tx.nAsk : tx.nReact}</Text>
-            <Text style={styles.nSub}>{tx.nSub}</Text>
-            <View style={styles.nBtns}>
-              <Pressable
-                onPress={acceptNotify}
-                disabled={promptBusy}
-                style={({ pressed }) => [styles.nYes, pressed && { opacity: 0.85 }]}
-                accessibilityRole="button"
-              >
-                {promptBusy ? <ActivityIndicator size="small" color={NAVY} /> : <Text style={styles.nYesText}>{tx.nYes}</Text>}
-              </Pressable>
-              <Pressable onPress={declineNotify} hitSlop={8} style={styles.nNo} accessibilityRole="button">
-                <Text style={styles.nNoText}>{tx.nNo}</Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : prompt === 'ok' ? (
-          <Text style={styles.nOk}>{isAsk ? tx.nOkAsk : tx.nOkReact}</Text>
-        ) : prompt === 'denied' ? (
-          <Text style={styles.nDenied}>{tx.nDenied}</Text>
+        {justSent ? (
+        <NotifNudge
+          key={sentR.key}
+          id={`rx:${activityId}:${sentR.key}`}
+          source={isAsk ? 'ask' : 'react'}
+          title={isAsk ? tx.nAsk : tx.nReact}
+          sub={tx.nSub}
+          okText={isAsk ? tx.nOkAsk : tx.nOkReact}
+          lang={lang}
+          tone="dark"
+          style={{ marginTop: 12 }}
+        />
         ) : null}
         <View style={styles.result}>
           <Text style={styles.resultHead} numberOfLines={1}>

@@ -22,7 +22,8 @@ export type CatActivity = {
   isNew: boolean;
   lockMin?: number; // 1.6.1: an kilidi (dk). Mola / çay 15, yemek / telefon 20, diğerleri 30
 };
-export type CatOption = { key: string; tr: string; en: string };
+// 1.6.3: cevap seçeneği de saate/güne bağlı olabilir (yalnızca tepki cevaplarında kullanılır)
+export type CatOption = { key: string; tr: string; en: string; fromH?: number | null; toH?: number | null; dows?: number[] | null };
 // 1.6.1: sticky → kişiye ait soru (takım, iş alanı, platform): bir kez sorulur, sonra son cevap kendiliğinden gider
 export type CatSub = { activity: string; q_tr: string; q_en: string; group_tr: string; group_en: string; options: CatOption[]; sticky?: boolean };
 export type CatReaction = {
@@ -70,7 +71,13 @@ function options(v: unknown): CatOption[] | null {
     const key = str(o?.key, 24);
     const tr = str(o?.tr);
     const en = str(o?.en);
-    if (key && KEY_RE.test(key) && tr && en) out.push({ key, tr, en });
+    if (!key || !KEY_RE.test(key) || !tr || !en) continue;
+    const h = (x: unknown) => (typeof x === 'number' && x >= 0 && x <= 24 ? x : null);
+    const dows = Array.isArray(o?.dows) ? o.dows.map(Number).filter((n: number) => n >= 0 && n <= 6) : null;
+    const fromH = h(o?.from_h);
+    const toH = h(o?.to_h);
+    if (fromH !== null || (dows && dows.length)) out.push({ key, tr, en, fromH, toH, dows: dows && dows.length ? dows : null });
+    else out.push({ key, tr, en });
   }
   return out.length ? out : null;
 }
@@ -239,17 +246,44 @@ export function reactionInTime(r: CatReaction): boolean {
   return r.fromH <= r.toH ? h >= r.fromH && h < r.toH : h >= r.fromH || h < r.toH;
 }
 
-// Tepki kutusunda gösterilecekler: şu an saati gelmiş olanlar (saatli olanlardan en fazla biri)
+// Saat başı değişen sıra: aynı saatte herkes aynı seçimi görür, saat değişince başka biri gelir
+function hourSeed(activityId: string): number {
+  const d = new Date(Date.now() + 3 * 3600 * 1000);
+  let x = Math.floor(d.getTime() / 3600000);
+  for (const ch of activityId) x = (x * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+  return x;
+}
+
+// Tepki kutusunda gösterilecekler.
+// 1.6.3: soru en fazla bir tane: saati gelmiş saatli sorular önce, yoksa saatsizlerden saat başı biri.
+//   Tepkiler: saatsizlerin hepsi, saati gelmiş saatlilerden saat başı biri. Gönderilen (keep) her zaman kalır.
 export function reactionsFor(activityId: string, keep?: string | null): CatReaction[] {
   const all = allReactionsFor(activityId);
-  let timed = 0;
+  const seed = hourSeed(activityId);
+  const pick = <T,>(list: T[]): T | null => (list.length ? list[seed % list.length] : null);
+  const asks = all.filter((r) => r.kind === 'ask' && reactionInTime(r));
+  const timedAsks = asks.filter(isTimedReaction);
+  const ask = pick(timedAsks.length ? timedAsks : asks);
+  const timedReact = pick(all.filter((r) => r.kind === 'react' && isTimedReaction(r) && reactionInTime(r)));
   return all.filter((r) => {
     if (r.key === keep) return true;
+    if (r.kind === 'ask') return r === ask;
     if (!isTimedReaction(r)) return true;
-    if (!reactionInTime(r) || timed >= 1) return false;
-    timed++;
-    return true;
+    return r === timedReact;
   });
+}
+
+// 1.6.3: cevaplanırken gösterilecek seçenekler: saati gelmemiş cevaplar çıkmaz
+export function repliesNow(r: CatReaction): CatOption[] | null {
+  if (!r.replies) return null;
+  const { h, dow } = istanbulNow();
+  const ok = (o: CatOption) => {
+    if (o.dows && !o.dows.includes(dow)) return false;
+    if (o.fromH === null || o.fromH === undefined || o.toH === null || o.toH === undefined) return true;
+    return o.fromH <= o.toH ? h >= o.fromH && h < o.toH : h >= o.fromH || h < o.toH;
+  };
+  const list = r.replies.filter(ok);
+  return list.length ? list : r.replies;
 }
 
 // Mesaj kutusu ve bildirimler için: saati geçmiş olsa da bul

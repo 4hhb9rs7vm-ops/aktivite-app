@@ -8,6 +8,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Lang } from '@/lib/i18n';
 import { onPollsChanged, pollsBadge } from '@/lib/dailyQuestion';
 import { inboxUnreadCount, onInboxChanged } from '@/lib/inbox';
+import { friendUnseenTotal } from '@/lib/friendMsgs';
 
 export type TabId = 'now' | 'friends' | 'polls' | 'badges' | 'inbox' | 'me';
 
@@ -112,12 +113,17 @@ export function TabBar({
 
   // 1.6.0b: Mesajlar sekmesinde kırmızı rakam: son açılıştan beri gelen mesaj sayısı
   const [inboxCount, setInboxCount] = useState(0);
+  const [friendsCount, setFriendsCount] = useState(0); // 1.6.4c: arkadaşından gelen mesaj
   useEffect(() => {
     let alive = true;
     const refresh = () => {
       inboxUnreadCount()
         .then((v) => alive && setInboxCount(v))
         .catch(() => {});
+      if (showFriends)
+        friendUnseenTotal()
+          .then((v) => alive && setFriendsCount(v))
+          .catch(() => {});
     };
     refresh();
     const off = onInboxChanged(refresh);
@@ -172,7 +178,7 @@ export function TabBar({
           on={t === active}
           label={LABELS[t][lang]}
           dot={t !== active && t === 'polls' && pollsDot}
-          count={t !== active && t === 'inbox' ? inboxCount : 0}
+          count={t !== active && t === 'inbox' ? inboxCount : t !== active && t === 'friends' ? friendsCount : 0}
           onPress={() => onChange(t)}
         />
       ))}

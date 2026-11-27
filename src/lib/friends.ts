@@ -272,3 +272,36 @@ export function avatarColors(name: string): [string, string] {
   for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
   return AVATAR_COLORS[h % AVATAR_COLORS.length];
 }
+
+// ---- 1.6.4e: bana gelen arkadaşlık teklifleri (Mesaj kutusunun en üstü) ----
+// Gönderenin kimliği gelmez; yalnızca hangi anda karşılaşıldığı ve ne dendiği.
+export type IncomingOffer = {
+  event: number; // offerFriend için tepki kimliği
+  activity: string;
+  key: string; // tepki
+  reply: string | null; // tepkiye verilen cevap
+  theySent: boolean; // tepkiyi o mu bıraktı (değilse o cevapladı)
+  occ: string | null;
+  at: string;
+};
+
+export async function getIncomingOffers(): Promise<IncomingOffer[] | null> {
+  try {
+    if (!(await ensureSession())) return null;
+    const { data, error } = await supabase.rpc('get_incoming_offers');
+    if (error || !Array.isArray(data)) return null;
+    return (data as any[])
+      .map((r) => ({
+        event: Number(r?.event) || 0,
+        activity: String(r?.activity ?? ''),
+        key: String(r?.key ?? ''),
+        reply: typeof r?.reply === 'string' ? r.reply : null,
+        theySent: r?.they_sent === true,
+        occ: typeof r?.occ === 'string' ? r.occ : null,
+        at: String(r?.at ?? ''),
+      }))
+      .filter((r) => r.event > 0 && r.activity && r.key);
+  } catch {
+    return null; // sunucu fonksiyonu yoksa bölüm görünmez
+  }
+}

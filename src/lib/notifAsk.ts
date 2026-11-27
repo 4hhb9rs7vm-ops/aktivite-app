@@ -116,7 +116,7 @@ export async function noteNotifHomeDeclined(): Promise<void> {
 
 // "Haber ver": izin iste. Sistem penceresi artık çıkamıyorsa (bir kez kalıcı reddedilmiş) Ayarlar'ı aç.
 // 'granted': izin alındı · 'settings': Ayarlar açıldı · 'denied': kullanıcı pencerede reddetti
-export async function acceptNotifAsk(): Promise<'granted' | 'settings' | 'denied'> {
+export async function acceptNotifAsk(firstMode: 'limited' | 'instant' = 'limited'): Promise<'granted' | 'settings' | 'denied'> {
   const Notifications = getNotifications();
   if (!Notifications) return 'denied';
   let canAsk = true;
@@ -135,7 +135,46 @@ export async function acceptNotifAsk(): Promise<'granted' | 'settings' | 'denied
   scheduleDailyMoments().catch(() => {});
   // 1.6.0c: henüz seçim yapmadıysa Mesaj kutusu bildirimi "Günde 2" olarak açılır
   getNotifyMode()
-    .then((m) => (m === null ? setNotifyMode('limited') : null))
+    .then((m) => (m === null ? setNotifyMode(firstMode) : null))
     .catch(() => {});
   return 'granted';
+}
+
+// 1.6.4b: Bağlamlı sorular (soru, arkadaşa mesaj, arkadaşlık teklifi gönderince).
+// Kişi bir şey bekliyor, en isabetli an bu. Küçük kartlardan ayrı sayılır:
+// izin varsa ya da Mesaj kutusu bildirimini bilerek kapattıysa çıkmaz; "Şimdi değil" denirse 2 gün sorulmaz, en fazla 4 ret.
+// Son 20 saatte başka bir kartta "Şimdi değil" dendiyse de çıkmaz (aynı gün üst üste sormamak için).
+const CTX_KEY = 'notif_ctx_v1'; // { n, last }
+const CTX_GAP_MS = 2 * DAY_MS;
+const CTX_MAX = 4;
+
+async function readCtx(): Promise<HomeSaved> {
+  try {
+    const raw = await AsyncStorage.getItem(CTX_KEY);
+    const v = raw ? JSON.parse(raw) : null;
+    if (v && typeof v === 'object') return { n: Number(v.n) || 0, last: Number(v.last) || 0 };
+  } catch {}
+  return { n: 0, last: 0 };
+}
+
+export async function canAskNotifContext(): Promise<boolean> {
+  if (Platform.OS === 'web' || !getNotifications()) return false;
+  try {
+    const [perm, mode] = await Promise.all([hasNotificationPermission().catch(() => false), getNotifyMode()]);
+    if (mode === undefined || mode === 'off') return false; // bağlantı yok ya da bilerek kapattı
+    if (perm && mode) return false; // zaten açık
+    if (perm && !mode) return true; // izin var ama Mesaj kutusu bildirimi seçilmemiş: tek dokunuşla açılır
+    if (await notifAskedRecently()) return false;
+    const c = await readCtx();
+    if (c.n >= CTX_MAX) return false;
+    if (c.last && Date.now() - c.last < CTX_GAP_MS) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function noteNotifContextDeclined(): Promise<void> {
+  const c = await readCtx();
+  await AsyncStorage.setItem(CTX_KEY, JSON.stringify({ n: c.n + 1, last: Date.now() })).catch(() => {});
 }

@@ -4122,6 +4122,16 @@ export default function HomeScreen() {
           showBadges={pollsVisible(lang)}
           onOpenNow={() => switchTab('now')}
           onOpenPolls={() => switchTab('polls')}
+          bottomInset={insets.bottom}
+          myActivityId={lock && Date.now() - lock.startedAt < lockMsFor(lock.id) ? lock.id : null}
+          activityInfo={activityInfo}
+          onPickActivity={(id) => {
+            const a = ACTIVITIES_BY_ID[id];
+            if (!a) return;
+            setTab('now');
+            setTimeout(() => selectActivity(a), 200);
+          }}
+          onOpenFriends={FRIENDS_TAB_ENABLED ? () => switchTab('friends') : undefined}
         />
         {tabBar}
       </View>
@@ -4151,6 +4161,13 @@ export default function HomeScreen() {
           onMeChange={updateMe}
           myActivityId={lock && Date.now() - lock.startedAt < lockMsFor(lock.id) ? lock.id : null}
           activityInfo={activityInfo}
+          onPickActivity={(id) => {
+            // 1.6.4: "Birlikte yapalım"a evet: o anı seç
+            const a = ACTIVITIES_BY_ID[id];
+            if (!a) return;
+            setTab('now');
+            setTimeout(() => selectActivity(a), 200);
+          }}
         />
         {tabBar}
       </View>

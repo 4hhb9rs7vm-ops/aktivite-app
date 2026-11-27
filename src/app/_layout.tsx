@@ -7,6 +7,7 @@ import { StatusBar } from 'expo-status-bar';
 import { getNotifications, scheduleDailyMoments } from '@/lib/notifications';
 import { startAnalytics, track } from '@/lib/analytics';
 import { openTabFromNotification, registerPushToken, tabForNotification } from '@/lib/ask';
+import { openChatFromNotification } from '@/lib/friendMsgs';
 import { DailyQuestionGate } from '@/components/DailyQuestionGate';
 import { initFirstRun } from '@/lib/firstRun';
 import { BadgeCelebration } from '@/components/BadgeCelebration';
@@ -60,7 +61,11 @@ export default function RootLayout() {
         openStore();
         return;
       }
-      const target = tabForNotification(type);
+      // 1.6.4c: arkadaş mesajı bildirimi Arkadaşlar sekmesinde o sohbeti açar
+      const friend = (res?.notification?.request?.content?.data as { friend?: string } | undefined)?.friend;
+      const isChat = type === 'inbox' && typeof friend === 'string' && !!friend;
+      const target = isChat ? 'friends' : tabForNotification(type);
+      if (isChat) openChatFromNotification(friend as string);
       if (target) {
         track('ask_tap', { type });
         openTabFromNotification(target);

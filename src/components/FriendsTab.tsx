@@ -43,6 +43,8 @@ import {
 } from '@/lib/friends';
 import { checkDisplayName, cleanDisplayName, Me, NAME_MAX, nameError, nameLength } from '@/lib/me';
 import { Avatar, QrSheet } from '@/components/QrSheet';
+import { FriendChat } from '@/components/FriendChat';
+import { getFriendMsgState, getFriendThreads, onOpenChat, threadLine, threadNew, threadTime, type FmsgThreadRow, loadFmsgCatalog } from '@/lib/friendMsgs';
 import { momentLabel } from '@/lib/inbox';
 import { setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import { hasNotificationPermission, requestNotificationPermission } from '@/lib/notifications';
@@ -109,8 +111,16 @@ const T = {
     readTerms: 'Kullanım şartlarını oku',
     start: 'Kabul et ve devam et',
     ruleMissing: 'Devam etmek için kuralı onayla.',
-    emptyTitle: 'Henüz arkadaşın yok',
-    emptyText: 'Yan yanaysanız QR okutun. Uzaktaysa ona davet linki gönder.',
+    emptyTitle: 'Arkadaşını ekle, birlikte yapın',
+    emptyText: 'Ne yaptığını gör, hazır mesajla yaz. Yazmak yok, garip mesaj yok.',
+    ePrevMe: '📚 Hadi birlikte ders çalışalım',
+    ePrevThem: 'Olur 👍',
+    ePrevBoth: '📚 İkiniz de ders çalışıyor',
+    eCta: '🔗 Arkadaşına davet gönder',
+    eQr: 'Yanındaysa QR okut',
+    moreTitle: 'Bir arkadaşını daha ekle',
+    moreSub: 'Okul, iş, ev arkadaşın… birlikte yapın',
+    moreBtn: 'Davet et',
     noMoment: 'Şu an bir an seçmedi',
     moodHidden: 'Ruh halini gizli tutuyor',
     same: 'Seninle aynı',
@@ -123,7 +133,14 @@ const T = {
     remove: 'Arkadaşlıktan çıkar',
     removeSub: (_n: string) => 'İkinizin listesinden de anında silinir. Karşı tarafa bildirim gitmez.',
     removeAsk: (n: string) => `${n} çıkarılsın mı?`,
-    removeAskText: 'İkinizin listesinden de silinir. Tekrar eklemek için QR ya da davet linki gerekir.',
+    removeAskText:
+      'Aranızdaki tüm mesajlar iki tarafta da silinecek. Bu kişi arkadaş listende olmayacak; uygulamayı silip tekrar yüklesen de geri gelmez.',
+    // 1.6.4: mesajlar ve özet
+    write: 'Yaz',
+    sumLine: (n: number, m: number, i: number) => `${n} arkadaş · anlardan ${m}, davetle ${i}`,
+    sumActive: (n: number) => `🟢 Şu an ${n} arkadaşın bir an seçti`,
+    sumPending: (n: number) => (n === 1 ? '💬 Bir arkadaşın cevabını bekliyor' : `💬 ${n} arkadaşın cevabını bekliyor`),
+    newMsgsHead: 'YENİ MESAJLAR',
     removeYes: 'Çıkar',
     report: 'Şikayet et',
     reportSub: (n: string) => `Bir neden seçersin, ${n} listenden çıkarılır.`,
@@ -248,8 +265,16 @@ const T = {
     readTerms: 'Read the terms of use',
     start: 'Agree and continue',
     ruleMissing: 'Accept the rule to continue.',
-    emptyTitle: 'No friends yet',
-    emptyText: "Side by side? Scan a QR code. Far away? Send them an invite link.",
+    emptyTitle: 'Add a friend, do it together',
+    emptyText: 'See what they are up to and send a ready-made message. No typing, no weird messages.',
+    ePrevMe: "📚 Let's study together",
+    ePrevThem: 'Sure 👍',
+    ePrevBoth: '📚 You are both studying',
+    eCta: '🔗 Send your friend an invite',
+    eQr: 'Next to you? Scan a QR',
+    moreTitle: 'Add one more friend',
+    moreSub: 'School, work, roommates… do it together',
+    moreBtn: 'Invite',
     noMoment: "Hasn't picked a moment",
     moodHidden: 'Keeps their mood private',
     same: 'Same as you',
@@ -262,7 +287,13 @@ const T = {
     remove: 'Remove friend',
     removeSub: (n: string) => `Removed from both lists right away. ${n} won't be notified.`,
     removeAsk: (n: string) => `Remove ${n}?`,
-    removeAskText: "You'll be removed from each other's lists. To add again, you'll need a QR code or an invite link.",
+    removeAskText:
+      "All your messages will be deleted on both sides. This person won't be in your friends list, even if you delete and reinstall the app.",
+    write: 'Write',
+    sumLine: (n: number, m: number, i: number) => `${n} friends · ${m} from moments, ${i} by invite`,
+    sumActive: (n: number) => `🟢 ${n} of your friends picked a moment`,
+    sumPending: (n: number) => (n === 1 ? '💬 A friend is waiting for your reply' : `💬 ${n} friends are waiting for your reply`),
+    newMsgsHead: 'NEW MESSAGES',
     removeYes: 'Remove',
     report: 'Report',
     reportSub: (n: string) => `Pick a reason; ${n} will be removed from your list.`,
@@ -384,6 +415,7 @@ export function FriendsTab({
   onMeChange,
   myActivityId,
   activityInfo,
+  onPickActivity,
 }: {
   lang: Lang;
   topInset: number;
@@ -393,6 +425,7 @@ export function FriendsTab({
   onMeChange: (next: Me) => void;
   myActivityId: string | null;
   activityInfo: (id: string) => ActivityInfo | null;
+  onPickActivity?: (id: string) => void;
 }) {
   const t = T[lang];
   const [setup, setSetup] = useState<boolean | null>(null);
@@ -403,6 +436,10 @@ export function FriendsTab({
   const [qrOpen, setQrOpen] = useState(false);
   const [actionFor, setActionFor] = useState<Friend | null>(null);
   const [reportFor, setReportFor] = useState<Friend | null>(null);
+  // 1.6.4: sohbet ve cevap bekleyen mesajlar
+  const [chatFor, setChatFor] = useState<Friend | null>(null);
+  const [pending, setPending] = useState<Record<string, number>>({});
+  const [threads, setThreads] = useState<FmsgThreadRow[]>([]); // 1.6.4c: yeni mesajlı sohbetler en üstte
   // Sor
   const [asked, setAsked] = useState<Record<string, number>>({});
   const [askingId, setAskingId] = useState<string | null>(null);
@@ -444,13 +481,20 @@ export function FriendsTab({
 
   const load = useCallback(async () => {
     try {
-      const list = await getFriends();
+      const [list, pend, th] = await Promise.all([getFriends(), getFriendMsgState(), getFriendThreads(), loadFmsgCatalog()]);
       setFriends(list);
+      const att: Record<string, number> = { ...pend };
+      for (const r of th ?? []) if (r.unseen > 0) att[r.friend] = Math.max(att[r.friend] ?? 0, r.unseen);
+      setPending(att);
+      setThreads(th ?? []);
       setLoadFailed(false);
       // Davet linkiyle yeni eklenen var mı? (bildirim kapalı olsa da burada görünsün)
       const fresh = await takeNewFriends(list.map((f) => f.id));
-      if (fresh.length) {
-        const add = list.filter((f) => fresh.includes(f.id));
+      // 1.6.4b: yalnızca son 2 günde kurulan arkadaşlıklar (telefondaki "görüldü" listesi eksik kalınca
+      // eski bir arkadaş "yeni" diye çıkıyordu)
+      const recent = (f: { since: string | null }) => !!f.since && Date.now() - new Date(f.since).getTime() < 2 * 86400000;
+      const add = list.filter((f) => fresh.includes(f.id) && recent(f));
+      if (add.length) {
         setNewFriends((cur) => [...cur.filter((c) => !fresh.includes(c.id)), ...add]);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
@@ -459,6 +503,15 @@ export function FriendsTab({
     }
     loadInvites().catch(() => {});
   }, [loadInvites]);
+
+  // 1.6.4c: arkadaş mesajı bildirimine dokununca o sohbet açılır
+  useEffect(() => {
+    return onOpenChat(async (id) => {
+      const fl = friends ?? (await getFriends().catch(() => null));
+      const f = fl?.find((x) => x.id === id);
+      if (f) setChatFor(f);
+    });
+  });
 
   // Davet ekranında kabul edilince listeyi hemen yenile
   useEffect(() => onInvitesChanged(() => load().catch(() => {})), [load]);
@@ -849,6 +902,7 @@ export function FriendsTab({
   }
 
   const list = friends ?? [];
+  const newThreads = threads.filter((th) => threadNew(th) > 0 && list.some((x) => x.id === th.friend));
   const activeInvite = invites.find((i) => i.expiresAt > Date.now()) ?? null;
 
   return (
@@ -1090,6 +1144,60 @@ export function FriendsTab({
 
         {loadFailed ? <Text style={styles.loadError}>{t.loadError}</Text> : null}
 
+        {/* 1.6.4c: yeni mesajlı sohbetler (okunmamış ya da cevap bekleyen) */}
+        {friends && newThreads.length > 0 ? (
+          <View style={{ marginBottom: 14 }}>
+            <Text style={styles.nmHead}>{t.newMsgsHead}</Text>
+            <View style={styles.nmBox}>
+              {newThreads.map((th, i) => {
+                const f = list.find((x) => x.id === th.friend)!;
+                const n = threadNew(th);
+                return (
+                  <Pressable
+                    key={th.friend}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setChatFor(f);
+                    }}
+                    style={({ pressed }) => [styles.nmRow, i === newThreads.length - 1 && { borderBottomWidth: 0 }, pressed && { backgroundColor: '#F7F8FB' }]}
+                    accessibilityRole="button"
+                  >
+                    <Avatar name={f.name} size={40} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.nmName} numberOfLines={1}>
+                        {f.name}
+                      </Text>
+                      <Text style={styles.nmLine} numberOfLines={1}>
+                        {threadLine({ ...th, name: f.name }, lang === 'tr')}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end', gap: 5 }}>
+                      <Text style={styles.nmTime}>{threadTime(th.at, lang === 'tr')}</Text>
+                      <View style={styles.nmCnt}>
+                        <Text style={styles.nmCntText}>{n > 9 ? '9+' : String(n)}</Text>
+                      </View>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        {/* 1.6.4: özet ve yalnızca bir şey varsa çıkan satırlar */}
+        {friends && list.length > 0 ? (
+          <View style={{ gap: 8 }}>
+            <Text style={styles.sumLine}>
+              {t.sumLine(list.length, list.filter((x) => !!x.via).length, list.filter((x) => !x.via).length)}
+            </Text>
+            {list.filter((x) => !!x.activityId).length > 0 ? (
+              <View style={styles.sumRow}>
+                <Text style={styles.sumRowText}>{t.sumActive(list.filter((x) => !!x.activityId).length)}</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
         {friends === null && !loadFailed ? (
           <ActivityIndicator color={ACCENT} style={{ marginTop: 30 }} />
         ) : list.length === 0 && !loadFailed ? (
@@ -1099,6 +1207,31 @@ export function FriendsTab({
             </View>
             <Text style={styles.emptyTitle}>{t.emptyTitle}</Text>
             <Text style={styles.emptyText}>{t.emptyText}</Text>
+            {/* 1.6.4d: sohbet önizlemesi ve davet */}
+            <View style={styles.ePrev}>
+              <View style={[styles.eBub, styles.eMe]}>
+                <Text style={styles.eMeText}>{t.ePrevMe}</Text>
+              </View>
+              <View style={[styles.eBub, styles.eThem]}>
+                <Text style={styles.eThemText}>{t.ePrevThem}</Text>
+              </View>
+              <View style={styles.eTog}>
+                <Text style={styles.eTogText}>{t.ePrevBoth}</Text>
+              </View>
+            </View>
+            <Pressable onPress={newInvite} disabled={creating} style={({ pressed }) => [styles.eCta, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+              {creating ? <ActivityIndicator color="#0F2A52" /> : <Text style={styles.eCtaText}>{t.eCta}</Text>}
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                setQrOpen(true);
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+            >
+              <Text style={styles.eQr}>{t.eQr}</Text>
+            </Pressable>
           </View>
         ) : (
           list.map((f) => {
@@ -1110,6 +1243,10 @@ export function FriendsTab({
                 key={f.id}
                 style={styles.row}
                 onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setChatFor(f);
+                }}
+                onLongPress={() => {
                   Haptics.selectionAsync().catch(() => {});
                   setActionFor(f);
                 }}
@@ -1171,10 +1308,37 @@ export function FriendsTab({
                     </Pressable>
                   )
                 ) : null}
+                <Pressable
+                  style={({ pressed }) => [styles.writeBtn, pressed && { opacity: 0.85 }]}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setChatFor(f);
+                  }}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.write}: ${f.name}`}
+                >
+                  <Text style={styles.writeText}>{t.write}</Text>
+                  {pending[f.id] ? <View style={styles.writeDot} /> : null}
+                </Pressable>
               </Pressable>
             );
           })
         )}
+
+        {/* 1.6.4d: az arkadaşı olana bir arkadaş daha */}
+        {friends && list.length > 0 && list.length < 3 ? (
+          <Pressable onPress={newInvite} disabled={creating} style={({ pressed }) => [styles.moreCard, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+            <View style={styles.moreIcon}>
+              <Text style={{ fontSize: 18 }}>🔗</Text>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.moreTitle}>{t.moreTitle}</Text>
+              <Text style={styles.moreSub}>{t.moreSub}</Text>
+            </View>
+            {creating ? <ActivityIndicator color={ACCENT} /> : <Text style={styles.moreBtn}>{t.moreBtn}</Text>}
+          </Pressable>
+        ) : null}
 
         {friends && list.length > 0 ? (
           <View style={styles.allowCard}>
@@ -1322,6 +1486,25 @@ export function FriendsTab({
           </>
         ) : null}
       </Sheet>
+
+      {/* 1.6.4: sohbet */}
+      <FriendChat
+        visible={!!chatFor}
+        lang={lang}
+        friend={chatFor}
+        topInset={topInset}
+        bottomInset={bottomInset}
+        myActivityId={myActivityId}
+        activityInfo={activityInfo}
+        onClose={() => {
+          setChatFor(null);
+          setTimeout(() => load(), 400);
+        }}
+        onPickActivity={(id) => onPickActivity?.(id)}
+        onAsk={(f) => ask(f)}
+        onRemove={(f) => askRemove(f)}
+        onReport={(f) => setReportFor(f)}
+      />
 
       {/* Şikayet nedeni */}
       <ReportSheet
@@ -1652,6 +1835,22 @@ const styles = StyleSheet.create({
   countText: { fontFamily: F.medium, fontSize: 13, color: MUTED },
   loadError: { fontFamily: F.medium, fontSize: 13, color: DANGER },
 
+  ePrev: { alignSelf: 'stretch', backgroundColor: '#F6F7FB', borderRadius: 16, padding: 10, marginTop: 14, gap: 6 },
+  eBub: { maxWidth: '82%', borderRadius: 16, paddingVertical: 7, paddingHorizontal: 11 },
+  eMe: { alignSelf: 'flex-end', backgroundColor: '#0F2A52', borderBottomRightRadius: 4 },
+  eThem: { alignSelf: 'flex-start', backgroundColor: '#FFFFFF', borderBottomLeftRadius: 4 },
+  eMeText: { fontFamily: F.bold, fontSize: 13, color: '#FFFFFF' },
+  eThemText: { fontFamily: F.bold, fontSize: 13, color: '#0F2A52' },
+  eTog: { backgroundColor: '#E8F6EE', borderRadius: 999, paddingVertical: 5, alignItems: 'center' },
+  eTogText: { fontFamily: F.bold, fontSize: 12, color: '#1E8E5A' },
+  eCta: { alignSelf: 'stretch', backgroundColor: '#F4B88A', borderRadius: 14, paddingVertical: 13, alignItems: 'center', marginTop: 14, minHeight: 48, justifyContent: 'center' },
+  eCtaText: { fontFamily: F.bold, fontSize: 15, color: '#0F2A52' },
+  eQr: { fontFamily: F.bold, fontSize: 13, color: ACCENT, marginTop: 10 },
+  moreCard: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#F4B88A', backgroundColor: '#FFF9F4', borderRadius: 18, padding: 12, marginTop: 4, marginBottom: 10 },
+  moreIcon: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#FFF4EA', alignItems: 'center', justifyContent: 'center' },
+  moreTitle: { fontFamily: F.bold, fontSize: 14.5, color: '#0F2A52' },
+  moreSub: { fontFamily: F.regular, fontSize: 13, color: MUTED, marginTop: 2 },
+  moreBtn: { fontFamily: F.bold, fontSize: 13, color: ACCENT },
   empty: {
     backgroundColor: '#FFFFFF',
     borderRadius: 22,
@@ -1699,6 +1898,28 @@ const styles = StyleSheet.create({
   status: { fontFamily: F.regular, fontSize: 13, color: INK, flexShrink: 1 },
   statusMuted: { fontFamily: F.regular, fontSize: 13, color: MUTED },
   samePill: { backgroundColor: '#E6ECFF', paddingVertical: 5, paddingHorizontal: 10, borderRadius: 999 },
+  writeBtn: { backgroundColor: '#F4B88A', paddingVertical: 7, paddingHorizontal: 13, borderRadius: 999, marginLeft: 6 },
+  writeText: { fontFamily: F.bold, fontSize: 13.5, color: '#0F2A52' },
+  writeDot: { position: 'absolute', top: -2, right: -2, width: 10, height: 10, borderRadius: 5, backgroundColor: '#E5487A', borderWidth: 2, borderColor: '#FFFFFF' },
+  sumLine: { fontFamily: F.medium, fontSize: 13.5, color: MUTED, marginLeft: 4 },
+  nmHead: { fontFamily: F.bold, fontSize: 11.5, letterSpacing: 0.9, color: MUTED, marginBottom: 8, marginLeft: 2 },
+  nmBox: { backgroundColor: '#FFFFFF', borderRadius: 20, overflow: 'hidden' },
+  nmRow: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 11, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: '#F0F1F5' },
+  nmName: { fontFamily: F.bold, fontSize: 14.5, color: '#0F2A52' },
+  nmLine: { fontFamily: F.bold, fontSize: 13, color: '#0F2A52', marginTop: 2 },
+  nmTime: { fontFamily: F.medium, fontSize: 11.5, color: '#9AA0B4' },
+  nmCnt: { backgroundColor: '#E5487A', borderRadius: 11, minWidth: 22, height: 22, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
+  nmCntText: { fontFamily: F.bold, fontSize: 12, color: '#FFFFFF' },
+  sumRow: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sumRowText: { fontFamily: F.bold, fontSize: 13.5, color: INK, flexShrink: 1 },
   sameText: { fontFamily: F.bold, fontSize: 12, color: ACCENT },
   askBtn: {
     backgroundColor: ACCENT,
@@ -1799,3 +2020,96 @@ const styles = StyleSheet.create({
   radioOn: { borderColor: ACCENT },
   radioDot: { width: 11, height: 11, borderRadius: 6, backgroundColor: ACCENT },
 });
+
+// 1.6.4c: Sohbeti Arkadaşlar sekmesi dışında (Mesaj kutusu) açmak için: sor, çıkar, şikayet bu dosyadaki metinlerle
+export function FriendChatHost({
+  lang,
+  friend,
+  topInset,
+  bottomInset,
+  myActivityId,
+  activityInfo,
+  onClose,
+  onPickActivity,
+  onGone,
+}: {
+  lang: Lang;
+  friend: Friend | null;
+  topInset: number;
+  bottomInset: number;
+  myActivityId: string | null;
+  activityInfo: (id: string) => ActivityInfo | null;
+  onClose: () => void;
+  onPickActivity: (id: string) => void;
+  onGone: (id: string) => void; // arkadaşlıktan çıkarıldı ya da şikayet edildi
+}) {
+  const t = T[lang];
+  const [reportFor, setReportFor] = useState<Friend | null>(null);
+  const showError = () => Alert.alert(t.error, t.errorText, [{ text: t.ok }]);
+
+  async function ask(f: Friend) {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const r = await sendAsk(f.id);
+    if (r === 'ok') {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      Alert.alert(t.ask, t.askDone(f.name), [{ text: t.ok }]);
+      return;
+    }
+    if (r === 'not_friend' || r === 'network') return showError();
+    Alert.alert(t.ask, t.askMsg[r](f.name), [{ text: t.ok }]);
+  }
+
+  function askRemove(f: Friend) {
+    setTimeout(() => {
+      Alert.alert(t.removeAsk(f.name), t.removeAskText, [
+        { text: t.cancel, style: 'cancel' },
+        {
+          text: t.removeYes,
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await removeFriend(f.id);
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+              onClose();
+              onGone(f.id);
+            } catch {
+              showError();
+            }
+          },
+        },
+      ]);
+    }, 300);
+  }
+
+  async function sendReport(f: Friend, reason: ReportReason) {
+    setReportFor(null);
+    try {
+      await reportFriend(f.id, reason);
+      onClose();
+      onGone(f.id);
+      setTimeout(() => Alert.alert(t.reportDone, t.reportDoneText, [{ text: t.ok }]), 300);
+    } catch {
+      showError();
+    }
+  }
+
+  return (
+    <>
+      <FriendChat
+        visible={!!friend}
+        lang={lang}
+        friend={friend}
+        topInset={topInset}
+        bottomInset={bottomInset}
+        myActivityId={myActivityId}
+        activityInfo={activityInfo}
+        onClose={onClose}
+        onPickActivity={onPickActivity}
+        onAsk={ask}
+        onRemove={askRemove}
+        onReport={(f) => setReportFor(f)}
+      />
+      <ReportSheet lang={lang} friend={reportFor} bottomInset={bottomInset} onClose={() => setReportFor(null)} onSend={sendReport} />
+    </>
+  );
+}

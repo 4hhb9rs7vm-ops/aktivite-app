@@ -1,6 +1,8 @@
 // 1.6.0: Mesaj kutusu. Bana gelen tepkiler, bana sorulan sorular, sorularıma gelen cevaplar, selam ve rozetler.
 // Son 30 gün; günlere ve aktivitelere göre gruplu. Kişi sayısı ve gönderen kimliği sunucudan hiç gelmez.
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { friendUnseenTotal } from '@/lib/friendMsgs';
+import { getIncomingOffers } from '@/lib/friends';
 
 import { activityName as _activityName, type Lang } from '@/lib/i18n';
 import { ensureSession, supabase } from '@/lib/supabase';
@@ -155,8 +157,12 @@ export async function inboxUnreadCount(): Promise<number> {
   try {
     const seen = await readSeen();
     if (!(await ensureSession())) return 0;
-    const { data, error } = await supabase.rpc('get_inbox_unread', { p_got: seen.got, p_ans: seen.ans });
-    if (!error && data !== null && data !== undefined) return Math.max(0, Number(data) || 0) + welcome;
+    const [{ data, error }, fr] = await Promise.all([
+      supabase.rpc('get_inbox_unread', { p_got: seen.got, p_ans: seen.ans }),
+      friendUnseenTotal().catch(() => 0), // 1.6.4c: arkadaş mesajları
+    ]);
+    const inc = ((await getIncomingOffers().catch(() => null)) ?? []).length; // 1.6.4e: gelen arkadaşlık teklifleri
+    if (!error && data !== null && data !== undefined) return Math.max(0, Number(data) || 0) + welcome + fr + inc;
   } catch {}
   return ((await inboxUnread()) ? 1 : 0) + welcome;
 }

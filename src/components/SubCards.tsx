@@ -80,6 +80,17 @@ function BarsSheet({
   );
 }
 
+// 1.6.4r: "Uyuyorum" süre şıklarında uyanış saati de yazar (7 saat → 06:40)
+function withWakeTime(subId: string, key: string, label: string): string {
+  if (subId !== 'sleep') return label;
+  const m = /^h(\d{1,2})$/.exec(key);
+  if (!m) return label;
+  const d = new Date(Date.now() + Number(m[1]) * 3600 * 1000);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${label} → ${hh}:${mm}`;
+}
+
 function ChipsCard({
   kicker,
   title,
@@ -314,7 +325,14 @@ export function ResultExtraCard({
       <ChipsCard
         kicker={T ? 'BİR SORU DAHA · İSTEĞE BAĞLI' : 'ONE MORE QUESTION · OPTIONAL'}
         title={T ? sub.q.tr : sub.q.en}
-        options={sub.options.map((o) => ({ key: o.key, label: T ? o.tr : o.en }))}
+        options={sub.options.map((o) => ({ key: o.key, label: withWakeTime(subId, o.key, T ? o.tr : o.en) }))}
+        note={
+          subId === 'sleep'
+            ? T
+              ? '☀️ Uyanınca günaydın diyeceğiz. O saate kadar arkadaş bildirimi gelmez. Saatini yalnızca arkadaşların görür.'
+              : "☀️ We'll say good morning when you wake. No friend notifications until then. Only friends see the time."
+            : undefined
+        }
         onPick={pickSub}
       />
     );

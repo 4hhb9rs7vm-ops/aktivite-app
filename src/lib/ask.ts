@@ -181,6 +181,7 @@ export function onOpenTab(cb: (t: AskTab) => void): () => void {
 // Bildirim verisinden sekme (tanımadığı türlerde null)
 export function tabForNotification(type: string | undefined): AskTab | null {
   if (type === 'ask') return 'now';
+  if (type === 'wake') return 'now'; // 1.6.4r: uyanış bildirimi ana sekmeyi açar
   if (type === 'ask_answer') return 'friends';
   if (type === 'invite_joined' || type === 'invite_accepted') return 'friends';
   if (type === 'campus_league') return 'me';

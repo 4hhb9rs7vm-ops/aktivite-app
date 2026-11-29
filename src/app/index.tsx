@@ -463,6 +463,17 @@ function applyCatalog(c: Catalog) {
   applySubs(c.subs);
   for (const k of Object.keys(LOCK_MIN_BY_ID)) delete LOCK_MIN_BY_ID[k];
   for (const a of c.activities) if (a.lockMin) LOCK_MIN_BY_ID[a.id] = a.lockMin;
+  for (const k of Object.keys(ACT_HOURS)) delete ACT_HOURS[k];
+  for (const a of c.activities)
+    if (typeof a.fromH === 'number' && typeof a.toH === 'number') ACT_HOURS[a.id] = { from: a.fromH, to: a.toH };
+}
+
+// 1.6.4r: bazı anlar yalnızca belli saatlerde listede (Uyuyorum 21:00–05:00)
+const ACT_HOURS: Record<string, { from: number; to: number }> = {};
+function actOpenAt(id: string, hour: number): boolean {
+  const w = ACT_HOURS[id];
+  if (!w) return true;
+  return w.from <= w.to ? hour >= w.from && hour < w.to : hour >= w.from || hour < w.to;
 }
 
 
@@ -475,13 +486,14 @@ const GROUP_ORDER_BY_TIME: { from: number; to: number; order: string[] }[] = [
   { from: 6, to: 10, order: ['home', 'out', 'fun', 'work'] },
 ];
 function groupsForNow(hour: number = new Date().getHours()) {
+  const open = ACTIVITY_GROUPS.map((g) => ({ ...g, ids: g.ids.filter((id) => actOpenAt(id, hour)) })).filter((g) => g.ids.length > 0);
   const rule = GROUP_ORDER_BY_TIME.find((r) => hour >= r.from && hour < r.to);
-  if (!rule) return ACTIVITY_GROUPS;
+  if (!rule) return open;
   const rank = (id: string) => {
     const i = rule.order.indexOf(id);
     return i === -1 ? rule.order.length + ACTIVITY_GROUPS.findIndex((g) => g.id === id) : i;
   };
-  return [...ACTIVITY_GROUPS].sort((a, b) => rank(a.id) - rank(b.id));
+  return [...open].sort((a, b) => rank(a.id) - rank(b.id));
 }
 
 const FILTERS = [

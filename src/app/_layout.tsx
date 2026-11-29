@@ -65,7 +65,8 @@ export default function RootLayout() {
       const friend = (res?.notification?.request?.content?.data as { friend?: string } | undefined)?.friend;
       const isChat = type === 'inbox' && typeof friend === 'string' && !!friend;
       const target = isChat ? 'friends' : tabForNotification(type);
-      if (isChat) openChatFromNotification(friend as string);
+      const suggest = (res?.notification?.request?.content?.data as { suggest?: string } | undefined)?.suggest;
+      if (isChat) openChatFromNotification(friend as string, typeof suggest === 'string' ? suggest : null);
       if (target) {
         track('ask_tap', { type });
         openTabFromNotification(target);

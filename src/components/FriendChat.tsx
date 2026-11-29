@@ -57,6 +57,8 @@ const TEXT = {
     together: (a: string) => `${a} · ikiniz de şu an bu anı seçtiniz`,
     youToo: (a: string) => `Sen de seç: ${a}`,
     askBack: (m: string) => `↩︎ Sen de sor: ${m}`,
+    sugKick: 'ŞU AN İÇİN',
+    sugSend: 'Gönder',
     menuClose: (_n: string) => 'Bu kişiden mesaj alma',
     menuOpen: (_n: string) => 'Bu kişiden mesajları aç',
     menuRemove: 'Arkadaşlıktan çıkar',
@@ -89,6 +91,8 @@ const TEXT = {
     together: (a: string) => `${a} · you both picked this moment`,
     youToo: (a: string) => `Pick it too: ${a}`,
     askBack: (m: string) => `↩︎ Ask back: ${m}`,
+    sugKick: 'FOR RIGHT NOW',
+    sugSend: 'Send',
     menuClose: (n: string) => `Turn off messages from ${n}`,
     menuOpen: (n: string) => `Turn on messages from ${n}`,
     menuRemove: 'Remove friend',
@@ -120,6 +124,7 @@ type Props = {
   onAsk: (f: Friend) => void;
   onRemove: (f: Friend) => void;
   onReport: (f: Friend) => void;
+  suggestKey?: string | null; // 1.6.4n: "Arkadaşın şu an …" bildiriminden gelen hazır mesaj
 };
 
 function istanbulDay(iso: string): string {
@@ -138,6 +143,7 @@ export function FriendChat(p: Props) {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [tab, setTab] = useState<FmsgKind>('together');
+  const [sugUsed, setSugUsed] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [nudge, setNudge] = useState(0); // 1.6.4b: mesaj gönderince bildirim sorusu
   const [menu, setMenu] = useState(false);
@@ -158,6 +164,7 @@ export function FriendChat(p: Props) {
     setTh(null);
     setErr(null);
     setMenu(false);
+    setSugUsed(false);
     setSheetFor(null);
     setLoading(true);
     Promise.all([loadFmsgCatalog(), getFriendThread(friend.id)]).then(([c, t]) => {
@@ -187,6 +194,11 @@ export function FriendChat(p: Props) {
   const label = (o: { tr: string; en: string }) => (tr ? o.tr : o.en);
   const left = th ? Math.max(0, th.limit - th.sentToday) : 0;
   const avail = fmsgAvailable(cat, actId);
+  // 1.6.4n: bildirimden gelen hazır mesaj (gönderilebiliyorsa)
+  const sugDef =
+    p.suggestKey && th && left > 0 && !th.closedByMe && !th.closedByThem
+      ? avail.find((d) => d.key === p.suggestKey) ?? (p.suggestKey === 'c_how' ? null : avail.find((d) => d.key === 'c_how') ?? null)
+      : null;
   const kinds = (['together', 'check', 'support', 'hello'] as FmsgKind[]).filter((k) => cat.some((d) => d.kind === k));
 
   async function send(d: FmsgDef) {
@@ -397,6 +409,23 @@ export function FriendChat(p: Props) {
 
         <View style={[styles.comp, { paddingBottom: 12 + p.bottomInset }]}>
           {err ? <Text style={styles.err}>{err}</Text> : null}
+          {sugDef && !sugUsed ? (
+            <View style={styles.sug}>
+              <Text style={styles.sugKick}>{tx.sugKick}</Text>
+              <Text style={styles.sugMsg}>{`${sugDef.emoji} ${label(sugDef)}`}</Text>
+              <Pressable
+                onPress={() => {
+                  setSugUsed(true);
+                  send(sugDef);
+                }}
+                disabled={busy !== null}
+                style={({ pressed }) => [styles.sugBtn, pressed && { opacity: 0.85 }]}
+                accessibilityRole="button"
+              >
+                <Text style={styles.sugBtnText}>{tx.sugSend}</Text>
+              </Pressable>
+            </View>
+          ) : null}
           {nudge ? (
             <NotifNudge
               id={`chat:${f.id}`}
@@ -588,6 +617,11 @@ const styles = StyleSheet.create({
   },
   join: { alignSelf: 'flex-end', backgroundColor: PEACH, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, marginTop: 4 },
   back: { alignSelf: 'flex-start' },
+  sug: { borderWidth: 2, borderColor: PEACH, backgroundColor: '#FFF4EA', borderRadius: 16, paddingVertical: 10, paddingHorizontal: 12, marginBottom: 10 },
+  sugKick: { fontFamily: F.bold, fontSize: 11, letterSpacing: 0.8, color: '#B5651D' },
+  sugMsg: { fontFamily: F.bold, fontSize: 15, color: NAVY, marginTop: 4 },
+  sugBtn: { backgroundColor: PEACH, borderRadius: 12, paddingVertical: 9, alignItems: 'center', marginTop: 8 },
+  sugBtnText: { fontFamily: F.bold, fontSize: 14, color: NAVY },
   joinText: { fontFamily: F.bold, fontSize: 13, color: NAVY },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
   chip: { backgroundColor: '#F1F2F7', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 11, minHeight: 32, justifyContent: 'center' },

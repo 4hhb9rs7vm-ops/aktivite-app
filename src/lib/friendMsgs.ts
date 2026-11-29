@@ -254,19 +254,20 @@ export async function markThreadSeen(friendId: string): Promise<void> {
   } catch {}
 }
 
-// Bildirime dokununca açılacak sohbet (Mesaj kutusu açılınca alınır)
-let pendingChat: string | null = null;
-const chatListeners = new Set<(id: string) => void>();
-export function openChatFromNotification(friendId: string): void {
-  if (chatListeners.size) chatListeners.forEach((f) => f(friendId));
-  else pendingChat = friendId;
+// Bildirime dokununca açılacak sohbet (Arkadaşlar sekmesi açılınca alınır)
+// 1.6.4n: suggest → "Arkadaşın şu an …" bildiriminden gelen, o ana uyan hazır mesaj
+let pendingChat: { id: string; suggest: string | null } | null = null;
+const chatListeners = new Set<(id: string, suggest: string | null) => void>();
+export function openChatFromNotification(friendId: string, suggest: string | null = null): void {
+  if (chatListeners.size) chatListeners.forEach((f) => f(friendId, suggest));
+  else pendingChat = { id: friendId, suggest };
 }
-export function onOpenChat(cb: (id: string) => void): () => void {
+export function onOpenChat(cb: (id: string, suggest: string | null) => void): () => void {
   chatListeners.add(cb);
   if (pendingChat) {
-    const id = pendingChat;
+    const { id, suggest } = pendingChat;
     pendingChat = null;
-    cb(id);
+    cb(id, suggest);
   }
   return () => {
     chatListeners.delete(cb);
@@ -297,5 +298,24 @@ export function threadTime(iso: string, tr: boolean): string {
   return `${local.slice(8, 10)}.${local.slice(5, 7)}`;
 }
 
-// Yeni mesajlı sohbet: okunmamış ya da cevap bekleyen var
-export const threadNew = (th: FmsgThreadRow) => Math.max(th.unseen, th.pending);
+// Yeni mesajlı sohbet: sohbeti son açışından beri gelen (okunmamış). Açınca sıfırlanır.
+// 1.6.4m: cevap bekleyenler buraya sayılmaz (açıp bakınca da listede kalıyordu); onlar arkadaş satırındaki noktada.
+export const threadNew = (th: FmsgThreadRow) => th.unseen;
+
+// 1.6.4n: "Arkadaşım an seçince haber ver" ayarı
+export async function getFmNotify(): Promise<boolean> {
+  try {
+    const v = await rpc<boolean>('get_fm_notify');
+    return v !== false;
+  } catch {
+    return true;
+  }
+}
+export async function setFmNotify(on: boolean): Promise<boolean> {
+  try {
+    const r = await rpc<any>('set_fm_notify', { p_on: on });
+    return r?.ok === true;
+  } catch {
+    return false;
+  }
+}

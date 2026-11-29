@@ -27,6 +27,7 @@ export type Friend = {
   occupation: FriendOcc | null; // 1.6.1: arkadaşlarına görünen meslek (eski "Öğrenci" seçimi gösterilmez)
   via: string | null; // 1.6.1: selamlaşarak tanıştıysanız o anın aktivitesi
   since: string | null; // arkadaşlığın kurulduğu an
+  wakeAt?: string | null; // 1.6.4r: "Uyuyorum" seçtiyse uyanış saati
 };
 
 // 1.6.1: Selamlaştığın kişiyle arkadaşlık. İki taraf da habersiz "evet" derse arkadaş olunur.
@@ -171,7 +172,17 @@ export async function getFriends(): Promise<Friend[]> {
     occupation: (['uni', 'worker', 'both', 'home'] as string[]).includes(r.occupation) ? r.occupation : null,
     via: typeof r.via_activity === 'string' ? r.via_activity : null,
     since: typeof r.since === 'string' ? r.since : null,
+    wakeAt: typeof r.wake_at === 'string' ? r.wake_at : null,
   }));
+}
+
+// 1.6.4r: uyanış saati "06:40" (geçmişse boş)
+export function wakeTimeText(wakeAt: string | null | undefined): string | null {
+  if (!wakeAt) return null;
+  const t = Date.parse(wakeAt);
+  if (!Number.isFinite(t) || t <= Date.now()) return null;
+  const d = new Date(t);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 // ---- 1.6.1: Selamlaştığın kişiyle arkadaşlık ----

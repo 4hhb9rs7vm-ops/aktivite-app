@@ -40,11 +40,12 @@ import {
   saveMutes,
   setupFriends,
   TERMS_URLS,
+  wakeTimeText,
 } from '@/lib/friends';
 import { checkDisplayName, cleanDisplayName, Me, NAME_MAX, nameError, nameLength } from '@/lib/me';
 import { Avatar, QrSheet } from '@/components/QrSheet';
 import { FriendChat } from '@/components/FriendChat';
-import { getFriendMsgState, getFriendThreads, onOpenChat, threadLine, threadNew, threadTime, type FmsgThreadRow, loadFmsgCatalog } from '@/lib/friendMsgs';
+import { getFmNotify, setFmNotify, getFriendMsgState, getFriendThreads, onOpenChat, threadLine, threadNew, threadTime, type FmsgThreadRow, loadFmsgCatalog } from '@/lib/friendMsgs';
 import { momentLabel } from '@/lib/inbox';
 import { setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import { hasNotificationPermission, requestNotificationPermission } from '@/lib/notifications';
@@ -168,6 +169,8 @@ const T = {
       quiet: (n: string) => `${n} için şu an sessiz saat (23:00–08:00). Sabah 08:00'den sonra sorabilirsin.`,
       no_device: (n: string) => `${n} bildirimlerini kapatmış, soru ulaşmıyor.`,
     } as Record<Exclude<AskResult, 'ok' | 'not_friend' | 'network'>, (n: string) => string>,
+    fmTitle: 'Arkadaşım an seçince haber ver',
+    fmSub: 'Ona yazmak için bir sebep: günde en fazla 1 bildirim, gece gelmez.',
     allowTitle: 'Arkadaşlarım bana sorabilsin',
     allowSub: '"Şu an ne yapıyorsun?" bildirimi. Bir kişiye günde en fazla 3 soru, gece gelmez.',
     // Davet
@@ -321,6 +324,8 @@ const T = {
       quiet: (n: string) => `It's quiet hours for ${n} (11 pm–8 am). You can ask after 8 am.`,
       no_device: (n: string) => `${n} has notifications off, so the question can't reach them.`,
     } as Record<Exclude<AskResult, 'ok' | 'not_friend' | 'network'>, (n: string) => string>,
+    fmTitle: 'Tell me when a friend picks a moment',
+    fmSub: 'A reason to write to them: at most 1 a day, never at night.',
     allowTitle: 'Let my friends ask me',
     allowSub: '"What are you doing right now?" notification. At most 3 a day, never at night.',
     requestsHead: (n: number) => `PENDING REQUESTS · ${n}`,
@@ -438,6 +443,8 @@ export function FriendsTab({
   const [reportFor, setReportFor] = useState<Friend | null>(null);
   // 1.6.4: sohbet ve cevap bekleyen mesajlar
   const [chatFor, setChatFor] = useState<Friend | null>(null);
+  const [chatSuggest, setChatSuggest] = useState<string | null>(null); // 1.6.4n: bildirimden gelen hazır mesaj
+  const [fmNotify, setFmNotifyState] = useState(true);
   const [pending, setPending] = useState<Record<string, number>>({});
   const [threads, setThreads] = useState<FmsgThreadRow[]>([]); // 1.6.4c: yeni mesajlı sohbetler en üstte
   // Sor
@@ -506,10 +513,13 @@ export function FriendsTab({
 
   // 1.6.4c: arkadaş mesajı bildirimine dokununca o sohbet açılır
   useEffect(() => {
-    return onOpenChat(async (id) => {
+    return onOpenChat(async (id, suggest) => {
       const fl = friends ?? (await getFriends().catch(() => null));
       const f = fl?.find((x) => x.id === id);
-      if (f) setChatFor(f);
+      if (f) {
+        setChatSuggest(suggest);
+        setChatFor(f);
+      }
     });
   });
 
@@ -580,6 +590,7 @@ export function FriendsTab({
       checkNotif();
       recentAsks().then(setAsked).catch(() => {});
       getAllowAsks().then(setAllowAsksState).catch(() => {});
+      getFmNotify().then(setFmNotifyState).catch(() => {});
     })();
   }, [load, checkNotif]);
 
@@ -677,6 +688,16 @@ export function FriendsTab({
     }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
     Alert.alert(t.ask, t.askMsg[r](f.name), [{ text: t.ok }]);
+  }
+
+  async function toggleFmNotify(next: boolean) {
+    Haptics.selectionAsync().catch(() => {});
+    setFmNotifyState(next);
+    const ok = await setFmNotify(next);
+    if (!ok) {
+      setFmNotifyState(!next);
+      showError();
+    }
   }
 
   async function toggleAllowAsks(next: boolean) {
@@ -1273,6 +1294,7 @@ export function FriendsTab({
                       <info.Icon size={15} color={info.fg} weight="duotone" />
                       <Text style={styles.status} numberOfLines={1}>
                         {info.name}
+                        {wakeTimeText(f.wakeAt) ? (lang === 'tr' ? ` · uyanış ${wakeTimeText(f.wakeAt)}` : ` · up at ${wakeTimeText(f.wakeAt)}`) : ''}
                       </Text>
                     </View>
                   ) : (
@@ -1338,6 +1360,22 @@ export function FriendsTab({
             </View>
             {creating ? <ActivityIndicator color={ACCENT} /> : <Text style={styles.moreBtn}>{t.moreBtn}</Text>}
           </Pressable>
+        ) : null}
+
+        {friends && list.length > 0 ? (
+          <View style={styles.allowCard}>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={styles.cardTitle}>{t.fmTitle}</Text>
+              <Text style={styles.cardSub}>{t.fmSub}</Text>
+            </View>
+            <Switch
+              value={fmNotify}
+              onValueChange={toggleFmNotify}
+              trackColor={{ false: '#D9DBE1', true: ACCENT }}
+              thumbColor="#FFFFFF"
+              ios_backgroundColor="#D9DBE1"
+            />
+          </View>
         ) : null}
 
         {friends && list.length > 0 ? (
@@ -1496,8 +1534,10 @@ export function FriendsTab({
         bottomInset={bottomInset}
         myActivityId={myActivityId}
         activityInfo={activityInfo}
+        suggestKey={chatSuggest}
         onClose={() => {
           setChatFor(null);
+          setChatSuggest(null);
           setTimeout(() => load(), 400);
         }}
         onPickActivity={(id) => onPickActivity?.(id)}

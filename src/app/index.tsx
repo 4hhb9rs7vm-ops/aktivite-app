@@ -141,6 +141,7 @@ import { istanbulToday, pollsVisible } from '@/lib/dailyQuestion';
 import { track } from '@/lib/analytics';
 import { SelamBanner, SelamCard } from '@/components/SelamCard';
 import { OptionalSlot } from '@/components/OptionalSlot';
+import { ConnectCard } from '@/components/ConnectCard';
 import { HomeInboxCard } from '@/components/HomeInboxCard';
 import { PlanHomeCard } from '@/components/PlanHomeCard';
 import { UpdateCard } from '@/components/UpdateCard';
@@ -594,8 +595,10 @@ async function fetchDashboard(): Promise<DashboardRow[] | null> {
 // 1.6.2: İlk anı seçince bildirim izni ekranı gösterilmeli mi?
 // Küçük kartın görülmesi bastırmaz; reddedilirse 3 gün sonra, en fazla 3 kez (bkz. notifAsk.ts).
 async function shouldAskNotifications(): Promise<boolean> {
+  // 1.6.4m: an seçince açılan büyük bildirim penceresi kapatıldı. 27 Kas'ta görenlerin %6'sı ertesi gün döndü
+  // (görmeyenler %13), izin veren olmadı. İzin artık bağlamlı kartlarla soruluyor (soru, tepki, mesaj, teklif).
   if (Platform.OS === 'web') return false;
-  return canAskNotifHome();
+  return false && canAskNotifHome();
 }
 
 // Gündüz (09:00-18:00) standart ilk üç aktivite
@@ -4296,6 +4299,8 @@ export default function HomeScreen() {
 
           <View style={styles.homeBody}>
             {/* 1.5.9: son girişten beri yeni selam geldiyse tek satırlık şerit */}
+            {/* 1.6.4l: ilk gün bağlantı kartı (arkadaşı yokken, karşılık bulan son konuşmadan arkadaşlık teklifi) */}
+            <ConnectCard lang={lang} active={tab === 'now' && !selected && !dashboardOpen} style={{ marginTop: SP.md }} />
             {/* 1.6.0: mağazada daha yeni sürüm varsa (sunucudan) */}
             <UpdateCard lang={lang} catalogVer={catalogVer} style={{ marginTop: SP.md }} />
             {/* 1.6.0b: Mesaj kutusunda yeni bir şey varsa açılış kartı; görünürken selam şeridi bu karta katılır */}

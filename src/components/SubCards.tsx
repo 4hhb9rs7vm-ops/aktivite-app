@@ -23,8 +23,7 @@ import {
   subLabel,
   SUBS,
   type AgeToday,
-  type SubStats,
-} from '@/lib/subs';
+  type SubStats, subIdFor } from '@/lib/subs';
 
 const F = { regular: 'DMSans_400Regular', medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const INK = '#16161A';
@@ -191,7 +190,8 @@ export function ResultExtraCard({
   onSegment: (seg: Segment) => void;
 }) {
   const T = (lang as string) === 'tr';
-  const sub = SUBS[activityId];
+  const subId = subIdFor(activityId); // 1.6.4i: sabah 'eat' → kahvaltı sorusu
+  const sub = SUBS[subId];
   const [stats, setStats] = useState<SubStats | null>(null);
   const [subLoaded, setSubLoaded] = useState(false);
   const [ageToday, setAgeToday] = useState<AgeToday | null>(null);
@@ -218,14 +218,14 @@ export function ResultExtraCard({
     setJustSaved(false);
     setOnceKey(null);
     (async () => {
-      const [s, k] = await Promise.all([fetchSubStats(activityId), sub.sticky ? getStickyAnswer(activityId) : Promise.resolve(null)]);
+      const [s, k] = await Promise.all([fetchSubStats(subId), sub.sticky ? getStickyAnswer(subId) : Promise.resolve(null)]);
       if (!alive) return;
       setStickyKey(k);
       // Kalıcı soru daha önce cevaplandıysa bugün sormadan son cevabı gönder
       if (k && s && !s.mine) {
         setStats({ total: s.total + 1, mine: k, rows: s.rows });
         setSubLoaded(true);
-        const s2 = await answerSub(activityId, k);
+        const s2 = await answerSub(subId, k);
         if (alive && s2) setStats(s2);
         return;
       }
@@ -235,7 +235,7 @@ export function ResultExtraCard({
     return () => {
       alive = false;
     };
-  }, [activityId, sub]);
+  }, [activityId, subId, sub]);
 
   useEffect(() => {
     let alive = true;
@@ -269,14 +269,14 @@ export function ResultExtraCard({
         // İlk cevap: kalıcı olarak sakla
         setStickyKey(key);
         setJustSaved(true);
-        setStickyAnswer(activityId, key).catch(() => {});
+        setStickyAnswer(subId, key).catch(() => {});
       } else {
         // "Değiştir": yalnızca bu an için; kalıcı cevap aynı kalır
         setOnceKey(key !== stickyKey ? key : null);
       }
       setEditing(false);
     }
-    const s = await answerSub(activityId, key);
+    const s = await answerSub(subId, key);
     if (s) setStats(s);
   }
 
@@ -284,7 +284,7 @@ export function ResultExtraCard({
     Haptics.selectionAsync().catch(() => {});
     setStickyKey(key);
     setOnceKey(null);
-    setStickyAnswer(activityId, key).catch(() => {});
+    setStickyAnswer(subId, key).catch(() => {});
   }
 
   function pickAge(a: string) {
@@ -362,7 +362,7 @@ export function ResultExtraCard({
         <>
           <StickyLine
             label={T ? sub.q.tr.replace(/\?$/, '') : sub.q.en.replace(/\?$/, '')}
-            value={subLabel(activityId, onceKey ?? stats.mine, lang)}
+            value={subLabel(subId, onceKey ?? stats.mine, lang)}
             change={T ? 'Değiştir' : 'Change'}
             onChange={() => {
               Haptics.selectionAsync().catch(() => {});
@@ -377,7 +377,7 @@ export function ResultExtraCard({
               <Text style={st.forever}>
                 {T ? 'Yalnızca bu sefer mi? ' : 'Just this time? '}
                 <Text style={st.foreverLink}>
-                  {T ? `Bundan sonra da ${subLabel(activityId, onceKey, lang)}` : `Always ${subLabel(activityId, onceKey, lang)}`}
+                  {T ? `Bundan sonra da ${subLabel(subId, onceKey, lang)}` : `Always ${subLabel(subId, onceKey, lang)}`}
                 </Text>
               </Text>
             </Pressable>
@@ -390,7 +390,7 @@ export function ResultExtraCard({
       if (stickyHead) return stickyHead;
       return (
         <PendingLine
-          picked={subLabel(activityId, stats.mine, lang)}
+          picked={subLabel(subId, stats.mine, lang)}
           text={T ? 'Yeterince kişi cevaplayınca oranları burada görürsün' : "You'll see the breakdown here once enough people answer"}
         />
       );
@@ -401,7 +401,7 @@ export function ResultExtraCard({
         <SummaryCard
           kicker={group.toLocaleUpperCase(T ? 'tr-TR' : 'en-US')}
           text={
-            T ? `%${top.pct}: ${subLabel(activityId, top.key, lang)}` : `${top.pct}%: ${subLabel(activityId, top.key, lang)}`
+            T ? `%${top.pct}: ${subLabel(subId, top.key, lang)}` : `${top.pct}%: ${subLabel(subId, top.key, lang)}`
           }
           more={T ? 'Tümünü gör' : 'See all'}
           onMore={rows ? () => setSheet('sub') : undefined}
@@ -414,7 +414,7 @@ export function ResultExtraCard({
               ? `Yalnızca bu aktiviteyi seçenlerin kendi içinde · bugün ${stats.total} kişi`
               : `Among people who picked this activity only · ${stats.total} today`
           }
-          bars={(rows ?? []).map((r) => ({ label: subLabel(activityId, r.key, lang), pct: r.pct, mine: r.key === stats.mine }))}
+          bars={(rows ?? []).map((r) => ({ label: subLabel(subId, r.key, lang), pct: r.pct, mine: r.key === stats.mine }))}
           bottomInset={bottomInset}
           onClose={() => setSheet(null)}
         />

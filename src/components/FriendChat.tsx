@@ -56,6 +56,7 @@ const TEXT = {
     askBtn: 'Ne yaptığını sor 👀',
     together: (a: string) => `${a} · ikiniz de şu an bu anı seçtiniz`,
     youToo: (a: string) => `Sen de seç: ${a}`,
+    askBack: (m: string) => `↩︎ Sen de sor: ${m}`,
     menuClose: (_n: string) => 'Bu kişiden mesaj alma',
     menuOpen: (_n: string) => 'Bu kişiden mesajları aç',
     menuRemove: 'Arkadaşlıktan çıkar',
@@ -87,6 +88,7 @@ const TEXT = {
     askBtn: 'Ask what they’re doing 👀',
     together: (a: string) => `${a} · you both picked this moment`,
     youToo: (a: string) => `Pick it too: ${a}`,
+    askBack: (m: string) => `↩︎ Ask back: ${m}`,
     menuClose: (n: string) => `Turn off messages from ${n}`,
     menuOpen: (n: string) => `Turn on messages from ${n}`,
     menuRemove: 'Remove friend',
@@ -225,7 +227,15 @@ export function FriendChat(p: Props) {
       setTimeout(() => p.onPickActivity(r.pick!), 350);
       return;
     }
-    reload();
+    await reload();
+    setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 80); // "Sen de sor" görünsün
+  }
+
+  // Hangi mesajla karşılık verilir: hal hatır soruları aynısıyla, "Selam" → "Bugün nasılsın?"
+  function askBackFor(d: FmsgDef): FmsgDef | null {
+    if (d.kind === 'check') return d;
+    if (d.kind === 'hello') return fmsgDef('c_how');
+    return null;
   }
 
   async function react(m: FmsgItem, emoji: string) {
@@ -303,6 +313,15 @@ export function FriendChat(p: Props) {
             const pickInfo = d.kind === 'together' && m.reply === 'yes' && d.pick ? p.activityInfo(d.pick) : null;
             const bothNow = !!pickInfo && actId === d.pick && p.myActivityId === d.pick && day === today;
             const iCanJoin = !!pickInfo && m.mine && actId === d.pick && p.myActivityId !== d.pick && day === today;
+            // 1.6.4j: hal hatır sorusuna cevap verdiysen "Sen de sor" (aynı soru ona gider; günlük 3 sınırına sayılır)
+            const back = !m.mine && m.reply && day === today ? askBackFor(d) : null;
+            const backShown =
+              !!back &&
+              left > 0 &&
+              !th?.closedByMe &&
+              !th?.closedByThem &&
+              avail.some((x) => x.key === back.key) &&
+              !(th?.msgs ?? []).some((x) => x.mine && x.key === back.key && x.id > m.id);
             return (
               <View key={m.id}>
                 {sep}
@@ -344,6 +363,20 @@ export function FriendChat(p: Props) {
                     </View>
                   ) : null}
                 </Pressable>
+                {backShown && back ? (
+                  <Pressable
+                    onPress={() => send(back)}
+                    disabled={busy !== null}
+                    style={({ pressed }) => [styles.join, styles.back, pressed && { opacity: 0.85 }]}
+                    accessibilityRole="button"
+                  >
+                    {busy === `s${back.key}` ? (
+                      <ActivityIndicator size="small" color={NAVY} />
+                    ) : (
+                      <Text style={styles.joinText}>{tx.askBack(`${back.emoji} ${label(back)}`)}</Text>
+                    )}
+                  </Pressable>
+                ) : null}
                 {bothNow && pickInfo ? <Text style={styles.together}>{tx.together(pickInfo.name)}</Text> : null}
                 {iCanJoin && pickInfo ? (
                   <Pressable
@@ -554,6 +587,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   join: { alignSelf: 'flex-end', backgroundColor: PEACH, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, marginTop: 4 },
+  back: { alignSelf: 'flex-start' },
   joinText: { fontFamily: F.bold, fontSize: 13, color: NAVY },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
   chip: { backgroundColor: '#F1F2F7', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 11, minHeight: 32, justifyContent: 'center' },

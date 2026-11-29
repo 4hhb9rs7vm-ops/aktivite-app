@@ -178,8 +178,8 @@ export async function markInboxSeen(): Promise<void> {
 // Her şey bir an: saatli, o an seçtiğin aktiviteyle. Karşıdaki kişinin kimliği değil, kendi seçtikleri (etiket) gelir.
 
 export type Tags = { seg: string | null; sub: { tr: string; en: string } | null };
-export type CloseKey = 'clap' | 'smile' | 'shake';
-export const CLOSE_EMOJI: Record<CloseKey, string> = { clap: '🙌', smile: '😄', shake: '🤝' };
+export type CloseKey = 'clap' | 'smile' | 'shake' | 'laugh' | 'thanks'; // 1.6.4f: 😂 ve 🙏 eklendi
+export const CLOSE_EMOJI: Record<CloseKey, string> = { clap: '🙌', smile: '😄', laugh: '😂', thanks: '🙏', shake: '🤝' };
 export type InboxItem =
   | { t: 'got'; id: number; at: string; activity: string; key: string; reply: string | null; close: CloseKey | null; tags: Tags }
   | {
@@ -220,7 +220,7 @@ function parseTags(v: any): Tags {
 }
 
 function closeKey(v: unknown): CloseKey | null {
-  return v === 'clap' || v === 'smile' || v === 'shake' ? v : null;
+  return v === 'clap' || v === 'smile' || v === 'shake' || v === 'laugh' || v === 'thanks' ? v : null;
 }
 
 function parseSummary(v: any): InboxSummary | null {

@@ -76,6 +76,41 @@ export function applySubs(
       sticky: s.sticky === true,
     };
   }
+  addTimeSubs();
+}
+
+// 1.6.4i: saate göre değişen alt sorular. An aynı kalır (ör. 'eat'), soru ve istatistik ayrı anahtarla tutulur.
+// Sabah 05–11 arası "Yemek yiyorum" seçen kahvaltı sorusunu görür; cevaplar 'eat_bf' altında sayılır.
+const TIME_SUBS: Record<string, SubQuestion> = {
+  eat_bf: {
+    q: { tr: 'Kahvaltıda ne var?', en: "What's for breakfast?" },
+    group: { tr: 'Bugün kahvaltı yapanlar', en: 'Having breakfast today' },
+    options: [
+      { key: 'spread', tr: 'Serpme kahvaltı', en: 'Full spread' },
+      { key: 'simit', tr: 'Simit / poğaça', en: 'Simit / pastry' },
+      { key: 'egg', tr: 'Yumurta', en: 'Eggs' },
+      { key: 'toast', tr: 'Tost / sandviç', en: 'Toast / sandwich' },
+      { key: 'drink', tr: 'Sadece çay / kahve', en: 'Just tea / coffee' },
+    ],
+    sticky: false,
+  },
+};
+function addTimeSubs(): void {
+  for (const k of Object.keys(TIME_SUBS)) if (!SUBS[k]) SUBS[k] = TIME_SUBS[k];
+}
+addTimeSubs();
+
+function istanbulHour(): number {
+  return new Date(Date.now() + 3 * 3600 * 1000).getUTCHours();
+}
+export function isBreakfastTime(): boolean {
+  const h = istanbulHour();
+  return h >= 5 && h < 11;
+}
+// Bu an için şu an hangi alt soru anahtarı kullanılacak
+export function subIdFor(activityId: string): string {
+  if (activityId === 'eat' && SUBS[activityId] && isBreakfastTime()) return 'eat_bf';
+  return activityId;
 }
 
 // 1.6.1: Kalıcı alt soruların son cevabı (telefonda). Bir kez cevaplanınca bir daha sorulmaz.

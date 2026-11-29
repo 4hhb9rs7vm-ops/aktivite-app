@@ -63,6 +63,11 @@ const ACTIVITY_NAMES: Record<string, { tr: string; en: string }> = {
 };
 
 export function activityName(id: string, lang: Lang): string {
+  // 1.6.4i: sabah 05–11 arası "Yemek yiyorum" → "Kahvaltı yapıyorum" (an kaydı yine 'eat')
+  if (id === 'eat') {
+    const h = new Date(Date.now() + 3 * 3600 * 1000).getUTCHours();
+    if (h >= 5 && h < 11) return lang === 'tr' ? 'Kahvaltı yapıyorum' : 'Having breakfast';
+  }
   return ACTIVITY_NAMES[id]?.[lang] ?? id;
 }
 

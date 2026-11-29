@@ -305,3 +305,38 @@ export async function getIncomingOffers(): Promise<IncomingOffer[] | null> {
     return null; // sunucu fonksiyonu yoksa bölüm görünmez
   }
 }
+
+// ---- 1.6.4l: ilk gün bağlantı kartı (ana ekran) ----
+// Arkadaşı olmayan biri için son 24 saatte karşılık bulan, henüz teklif gönderilmemiş en yeni konuşma.
+export type ConnectSuggestion = {
+  event: number;
+  activity: string;
+  key: string;
+  reply: string;
+  mine: boolean; // tepkiyi/soruyu ben gönderdim (o cevapladı)
+  occ: string | null;
+  incoming: boolean; // o zaten teklif göndermiş
+  more: number; // başka uygun kişi sayısı
+};
+
+export async function getConnectSuggestion(): Promise<ConnectSuggestion | null> {
+  try {
+    if (!(await ensureSession())) return null;
+    const { data, error } = await supabase.rpc('get_connect_suggestion');
+    if (error || !data || typeof data !== 'object') return null;
+    const r = data as any;
+    const s: ConnectSuggestion = {
+      event: Number(r.event) || 0,
+      activity: String(r.activity ?? ''),
+      key: String(r.key ?? ''),
+      reply: String(r.reply ?? ''),
+      mine: r.mine === true,
+      occ: typeof r.occ === 'string' ? r.occ : null,
+      incoming: r.incoming === true,
+      more: Math.max(0, Number(r.more) || 0),
+    };
+    return s.event > 0 && s.activity && s.key ? s : null;
+  } catch {
+    return null;
+  }
+}

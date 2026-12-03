@@ -13,8 +13,14 @@ import { initFirstRun } from '@/lib/firstRun';
 import { BadgeCelebration } from '@/components/BadgeCelebration';
 import { CampusLeagueHost } from '@/components/CampusLeague';
 import { BonusMomentHost } from '@/components/Prediction';
+import { RandomGameHost } from '@/components/RandomGame';
+import { openRandomGames } from '@/lib/games';
 import { openStore } from '@/lib/store';
 import { bootUpdate } from '@/lib/bootUpdate';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+// 1.6.5m: en son işlenen bildirimin kimliği (soğuk açılışta eski bildirim tekrar açılmasın)
+const LAST_NOTIF_KEY = 'suan.lastNotifId';
 
 // Yerel açılış ekranı (lacivert zemin + logo), ana ekran hazır olana kadar açık kalır.
 // Kapatma işi src/app/index.tsx içinde, yazı tipleri ve veriler yüklenince yapılır.
@@ -53,7 +59,10 @@ export default function RootLayout() {
     function handleResponse(res: any) {
       const id: string = res?.notification?.request?.identifier ?? '';
       if (id && handled.has(id)) return;
-      if (id) handled.add(id);
+      if (id) {
+        handled.add(id);
+        AsyncStorage.setItem(LAST_NOTIF_KEY, id).catch(() => {});
+      }
       const type = (res?.notification?.request?.content?.data as { type?: string } | undefined)?.type ?? 'unknown';
       track('notif_open', { type });
       // 1.6.0: "Yeni sürüm" bildirimi mağaza sayfasını açar
@@ -61,10 +70,17 @@ export default function RootLayout() {
         openStore();
         return;
       }
-      // 1.6.4c: arkadaş mesajı bildirimi Arkadaşlar sekmesinde o sohbeti açar
+      // 1.6.5r: rastgele oyun bildirimi ("rakip bulundu", "sıra sende", "rövanş istiyor") oyun ekranını açar
+      if (type === 'rgame') {
+        track('ask_tap', { type });
+        openRandomGames(null);
+        return;
+      }
+      // 1.6.4c: arkadaş mesajı bildirimi o sohbeti açar
+      // 1.6.5m: sohbet Mesajlar sekmesinde açılır; açık başka sohbet varsa önce kapanır
       const friend = (res?.notification?.request?.content?.data as { friend?: string } | undefined)?.friend;
       const isChat = type === 'inbox' && typeof friend === 'string' && !!friend;
-      const target = isChat ? 'friends' : tabForNotification(type);
+      const target = isChat ? 'inbox' : tabForNotification(type);
       const suggest = (res?.notification?.request?.content?.data as { suggest?: string } | undefined)?.suggest;
       if (isChat) openChatFromNotification(friend as string, typeof suggest === 'string' ? suggest : null);
       if (target) {
@@ -75,11 +91,16 @@ export default function RootLayout() {
     const notifSub = Notifications?.addNotificationResponseReceivedListener(handleResponse);
     // Uygulama kapalıyken bildirime dokunulduysa (soğuk açılış): son 10 dakikadaki bildirimi uygula
     Notifications?.getLastNotificationResponseAsync()
-      .then((res) => {
+      .then(async (res) => {
         if (!res) return;
         const at = res.notification?.date ?? 0;
         const ms = at > 1e12 ? at : at * 1000;
-        if (Date.now() - ms < 10 * 60 * 1000) handleResponse(res);
+        if (Date.now() - ms >= 10 * 60 * 1000) return;
+        // 1.6.5m: bu bildirim daha önce (önceki açılışta) işlendiyse tekrar açma
+        const id: string = res?.notification?.request?.identifier ?? '';
+        const last = await AsyncStorage.getItem(LAST_NOTIF_KEY).catch(() => null);
+        if (id && last === id) return;
+        handleResponse(res);
       })
       .catch(() => {});
 
@@ -118,6 +139,8 @@ export default function RootLayout() {
       <CampusLeagueHost />
       {/* 1.5.7: ilk paylaşım ve davet puanı kutlaması */}
       <BonusMomentHost />
+      {/* 1.6.5r: Anda rakip bul (rastgele oyun) */}
+      <RandomGameHost />
     </ThemeProvider>
   );
 }

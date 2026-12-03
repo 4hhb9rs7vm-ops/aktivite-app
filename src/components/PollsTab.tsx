@@ -3,6 +3,7 @@
 // Bugünün kartı: cevap vermediysen şıklar burada; verdiysen 21:00 geri sayımı; 21:00'den sonra sonuç.
 // Altında geçmiş günler: çizim, soru, senin cevabın ve yüzdesi. Dokununca sonuç ekranı açılır (story paylaşımı dahil).
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ProfileButton } from '@/components/ProfileButton';
 import {
   ActivityIndicator,
   AppState,
@@ -114,6 +115,7 @@ type Props = {
   lang: Lang;
   topInset: number;
   bottomSpace: number;
+  onOpenMe?: () => void; // 1.6.4u: sağ üstte profil
 };
 
 // 21:00'e (İstanbul) kalan süre
@@ -135,7 +137,7 @@ function topOption(item: PollItem, lang: Lang): { label: string; pct: number } |
   return best;
 }
 
-export function PollsTab({ lang, topInset, bottomSpace }: Props) {
+export function PollsTab({ lang, topInset, bottomSpace, onOpenMe }: Props) {
   const tx = (lang as string) === 'tr' ? TEXT.tr : TEXT.en;
   const [items, setItems] = useState<PollItem[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -510,6 +512,11 @@ export function PollsTab({ lang, topInset, bottomSpace }: Props) {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#ffffff" />}
       >
         <View style={[styles.header, { paddingTop: topInset + 18, paddingBottom: overlap ? 56 : 22 }]}>
+          {onOpenMe ? (
+            <View style={{ position: 'absolute', right: 16, top: topInset + 12, zIndex: 2 }}>
+              <ProfileButton lang={lang} light onPress={onOpenMe} />
+            </View>
+          ) : null}
           <Text style={styles.subtitle}>{tx.subtitle}</Text>
           <Text style={styles.title}>{tx.title}</Text>
           <View style={styles.statsRow}>

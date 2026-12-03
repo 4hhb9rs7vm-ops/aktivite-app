@@ -17,7 +17,7 @@ const NAVY = '#0F2A52';
 const PEACH = '#F4B88A';
 const SOFT = '#C9D0E4';
 
-export type NudgeSource = 'ask' | 'react' | 'chat' | 'friend';
+export type NudgeSource = 'ask' | 'react' | 'chat' | 'friend' | 'game' | 'pick'; // 1.6.5r: game · 1.6.6k: pick (A/B)
 type St = 'ask' | 'ok' | 'settings' | 'denied' | null;
 
 // Üst bileşen her çizimde yeniden kurulsa bile (Mesaj kutusundaki iç bileşenler) durum ve ölçüm korunsun
@@ -54,6 +54,7 @@ export function NotifNudge({
   lang,
   tone = 'light',
   style,
+  preview,
 }: {
   id: string; // bu soru için tekil anahtar (ör. teklif kimliği)
   source: NudgeSource;
@@ -63,6 +64,7 @@ export function NotifNudge({
   lang: Lang;
   tone?: 'light' | 'dark';
   style?: object;
+  preview?: string; // 1.6.5g: örnek bildirim metni (kişi neye izin verdiğini görsün)
 }) {
   const tx = (lang as string) === 'tr' ? TEXT.tr : TEXT.en;
   const [st, setStRaw] = useState<St>(memo.get(id) ?? null);
@@ -125,6 +127,15 @@ export function NotifNudge({
   return (
     <View style={[dark ? s.cardDark : s.card, style]}>
       <Text style={[s.title, dark && { color: '#ffffff' }]}>{title}</Text>
+      {preview ? (
+        <View style={s.pv}>
+          <View style={s.pvIcon} />
+          <View style={{ flex: 1 }}>
+            <Text style={s.pvApp}>{(lang as string) === 'tr' ? 'ŞU AN · şimdi' : 'ŞU AN · now'}</Text>
+            <Text style={s.pvBody}>{preview}</Text>
+          </View>
+        </View>
+      ) : null}
       <Text style={[s.sub, dark && { color: SOFT }]}>{sub ?? tx.sub}</Text>
       <View style={s.btns}>
         <Pressable onPress={yes} disabled={busy} style={({ pressed }) => [s.yes, pressed && { opacity: 0.85 }]} accessibilityRole="button">
@@ -149,5 +160,9 @@ const s = StyleSheet.create({
   no: { paddingVertical: 10, paddingHorizontal: 12 },
   noText: { fontFamily: F.bold, fontSize: 14, color: '#7A7F94' },
   ok: { fontFamily: F.bold, fontSize: 13, color: '#2E9B63' },
+  pv: { flexDirection: 'row', gap: 9, backgroundColor: '#ffffff', borderRadius: 14, padding: 10, marginTop: 9 },
+  pvIcon: { width: 20, height: 20, borderRadius: 5, backgroundColor: NAVY, marginTop: 2 },
+  pvApp: { fontFamily: F.bold, fontSize: 10.5, color: '#7A7F94', letterSpacing: 0.3 },
+  pvBody: { fontFamily: F.medium, fontSize: 13, lineHeight: 18, color: '#111111', marginTop: 2 },
   note: { fontFamily: F.medium, fontSize: 12.5, color: '#B5651D', lineHeight: 18 },
 });

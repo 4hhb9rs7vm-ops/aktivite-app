@@ -5,6 +5,8 @@
 // 1.5.1: link / kod ile davet (uzaktaki arkadaş). Linki açan kişi "Kabul et" derse hemen arkadaş olurlar,
 // davet edene haber gider. Yeni arkadaş uyarısı, bildirim kapalı kartı ve aktif davet listenin üstünde.
 import { ComponentType, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { ProfileButton } from '@/components/ProfileButton';
+import { NudgeCard } from '@/components/NudgeCard';
 import {
   ActivityIndicator,
   Alert,
@@ -36,6 +38,7 @@ import {
   loadMutes,
   removeFriend,
   reportFriend,
+  blockFriend,
   ReportReason,
   saveMutes,
   setupFriends,
@@ -44,8 +47,9 @@ import {
 } from '@/lib/friends';
 import { checkDisplayName, cleanDisplayName, Me, NAME_MAX, nameError, nameLength } from '@/lib/me';
 import { Avatar, QrSheet } from '@/components/QrSheet';
+import { AvatarNudge } from '@/components/AvatarBuilder';
 import { FriendChat } from '@/components/FriendChat';
-import { getFmNotify, setFmNotify, getFriendMsgState, getFriendThreads, onOpenChat, threadLine, threadNew, threadTime, type FmsgThreadRow, loadFmsgCatalog } from '@/lib/friendMsgs';
+import { getFmNotify, setFmNotify, getFriendMsgState, getFriendThreads, onCloseChats, threadLine, threadNew, threadTime, type FmsgThreadRow, loadFmsgCatalog } from '@/lib/friendMsgs';
 import { momentLabel } from '@/lib/inbox';
 import { setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import { hasNotificationPermission, requestNotificationPermission } from '@/lib/notifications';
@@ -143,8 +147,10 @@ const T = {
     sumPending: (n: number) => (n === 1 ? '💬 Bir arkadaşın cevabını bekliyor' : `💬 ${n} arkadaşın cevabını bekliyor`),
     newMsgsHead: 'YENİ MESAJLAR',
     removeYes: 'Çıkar',
+    blockYes: 'Engelle',
+    blockDone: 'Engellendi. Seni bir daha ekleyemez, oyuna çağıramaz ve rastgele oyunda karşına çıkmaz.',
     report: 'Şikayet et',
-    reportSub: (n: string) => `Bir neden seçersin, ${n} listenden çıkarılır.`,
+    reportSub: (n: string) => `Bir neden seçersin, ${n} listenden çıkarılır ve engellenir.`,
     reportTitle: (_n: string) => 'Neden şikayet ediyorsun?',
     reportText: (_n: string) => 'Şikayetin 24 saat içinde incelenir. Kimin şikayet ettiği söylenmez.',
     reasons: {
@@ -152,7 +158,7 @@ const T = {
       harassment: 'Uygulama dışında beni rahatsız ediyor',
       other: 'Başka bir neden',
     } as Record<ReportReason, string>,
-    reportYes: 'Şikayet et ve çıkar',
+    reportYes: 'Şikayet et ve engelle',
     reportDone: 'Şikayetin alındı',
     reportDoneText: 'Teşekkürler. 24 saat içinde inceleyeceğiz.',
     cancel: 'Vazgeç',
@@ -298,8 +304,10 @@ const T = {
     sumPending: (n: number) => (n === 1 ? '💬 A friend is waiting for your reply' : `💬 ${n} friends are waiting for your reply`),
     newMsgsHead: 'NEW MESSAGES',
     removeYes: 'Remove',
+    blockYes: 'Block',
+    blockDone: "Blocked. They can't add you, invite you or match with you again.",
     report: 'Report',
-    reportSub: (n: string) => `Pick a reason; ${n} will be removed from your list.`,
+    reportSub: (n: string) => `Pick a reason; ${n} will be removed and blocked.`,
     reportTitle: (n: string) => `Why are you reporting ${n}?`,
     reportText: (n: string) => `We review reports within 24 hours. ${n} won't be told who reported.`,
     reasons: {
@@ -307,7 +315,7 @@ const T = {
       harassment: 'Bothering me outside the app',
       other: 'Another reason',
     } as Record<ReportReason, string>,
-    reportYes: 'Report and remove',
+    reportYes: 'Report and block',
     reportDone: 'Report received',
     reportDoneText: "Thanks. We'll review it within 24 hours.",
     cancel: 'Cancel',
@@ -421,11 +429,15 @@ export function FriendsTab({
   myActivityId,
   activityInfo,
   onPickActivity,
+  onOpenMe,
+  onGoNow,
 }: {
   lang: Lang;
   topInset: number;
   bottomSpace: number;
   bottomInset: number;
+  onOpenMe?: () => void; // 1.6.4u: sağ üstte profil
+  onGoNow?: () => void; // 1.6.5c: toplu sor kartında "Önce anını seç"
   me: Me;
   onMeChange: (next: Me) => void;
   myActivityId: string | null;
@@ -444,6 +456,7 @@ export function FriendsTab({
   // 1.6.4: sohbet ve cevap bekleyen mesajlar
   const [chatFor, setChatFor] = useState<Friend | null>(null);
   const [chatSuggest, setChatSuggest] = useState<string | null>(null); // 1.6.4n: bildirimden gelen hazır mesaj
+  const [chatGames, setChatGames] = useState(false); // 1.6.5l: 🎮 ile açılınca oyun seçenekleri açık
   const [fmNotify, setFmNotifyState] = useState(true);
   const [pending, setPending] = useState<Record<string, number>>({});
   const [threads, setThreads] = useState<FmsgThreadRow[]>([]); // 1.6.4c: yeni mesajlı sohbetler en üstte
@@ -488,12 +501,32 @@ export function FriendsTab({
 
   const load = useCallback(async () => {
     try {
-      const [list, pend, th] = await Promise.all([getFriends(), getFriendMsgState(), getFriendThreads(), loadFmsgCatalog()]);
+      const [all, pend, th] = await Promise.all([getFriends(), getFriendMsgState(), getFriendThreads(), loadFmsgCatalog()]);
+      // 1.6.4y: Ekip hesabında sadece otomatik mesaj gitmiş yeni kullanıcılar arkadaş listesinde görünmez (Mesajlar › Ekip kutusu)
+      const boxIds = new Set((th ?? []).filter((r) => r.box).map((r) => r.friend));
+      // 1.6.5j: son sohbet edilenler hep en üstte (an seçmemiş olsalar bile); sohbeti olmayanlar sunucu sırasıyla
+      const lastChat = new Map<string, number>();
+      for (const r of th ?? []) {
+        const t = Date.parse(r.at);
+        if (Number.isFinite(t)) lastChat.set(r.friend, t);
+      }
+      const list = all
+        .filter((f) => !boxIds.has(f.id))
+        .map((f, i) => ({ f, i }))
+        // 1.6.5o: önce şu an bir anda olanlar, sonra diğerleri; iki grubun içinde son sohbet edilen üstte
+        .sort(
+          (x, y) =>
+            Number(!!y.f.activityId) - Number(!!x.f.activityId) ||
+            (lastChat.get(y.f.id) ?? 0) - (lastChat.get(x.f.id) ?? 0) ||
+            x.i - y.i
+        )
+        .map((x) => x.f);
       setFriends(list);
       const att: Record<string, number> = { ...pend };
-      for (const r of th ?? []) if (r.unseen > 0) att[r.friend] = Math.max(att[r.friend] ?? 0, r.unseen);
+      for (const id of boxIds) delete att[id];
+      for (const r of th ?? []) if (!r.box && r.unseen > 0) att[r.friend] = Math.max(att[r.friend] ?? 0, r.unseen);
       setPending(att);
-      setThreads(th ?? []);
+      setThreads((th ?? []).filter((r) => !r.box));
       setLoadFailed(false);
       // Davet linkiyle yeni eklenen var mı? (bildirim kapalı olsa da burada görünsün)
       const fresh = await takeNewFriends(list.map((f) => f.id));
@@ -511,17 +544,15 @@ export function FriendsTab({
     loadInvites().catch(() => {});
   }, [loadInvites]);
 
-  // 1.6.4c: arkadaş mesajı bildirimine dokununca o sohbet açılır
-  useEffect(() => {
-    return onOpenChat(async (id, suggest) => {
-      const fl = friends ?? (await getFriends().catch(() => null));
-      const f = fl?.find((x) => x.id === id);
-      if (f) {
-        setChatSuggest(suggest);
-        setChatFor(f);
-      }
-    });
-  });
+  // 1.6.5m: bildirimden gelen sohbet artık Mesajlar sekmesinde açılır; burada açık sohbet varsa kapanır
+  useEffect(
+    () =>
+      onCloseChats(() => {
+        setChatFor(null);
+        setChatSuggest(null);
+      }),
+    []
+  );
 
   // Davet ekranında kabul edilince listeyi hemen yenile
   useEffect(() => onInvitesChanged(() => load().catch(() => {})), [load]);
@@ -660,6 +691,20 @@ export function FriendsTab({
               await removeFriend(f.id);
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
               setFriends((cur) => (cur ?? []).filter((x) => x.id !== f.id));
+            } catch {
+              showError();
+            }
+          },
+        },
+        {
+          text: t.blockYes,
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await blockFriend(f.id);
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+              setFriends((cur) => (cur ?? []).filter((x) => x.id !== f.id));
+              setTimeout(() => Alert.alert(t.blockYes, t.blockDone, [{ text: t.ok }]), 300);
             } catch {
               showError();
             }
@@ -936,9 +981,16 @@ export function FriendsTab({
       >
         <View style={styles.headRow}>
           <Text style={styles.title}>{t.title}</Text>
-          {friends ? <Text style={styles.countText}>{t.count(list.length)}</Text> : null}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            {friends ? <Text style={styles.countText}>{t.count(list.length)}</Text> : null}
+            {onOpenMe ? <ProfileButton lang={lang} onPress={onOpenMe} /> : null}
+          </View>
         </View>
         <Text style={styles.lead}>{t.lead}</Text>
+        {/* 1.6.5c: Arkadaşlarına toplu sor */}
+        {friends && friends.length ? (
+          <NudgeCard lang={lang} tick={friends} activityName={(id) => activityInfo(id)?.name ?? null} onGoNow={onGoNow} />
+        ) : null}
         <View style={styles.addRow}>
           <Pressable
             style={({ pressed }) => [styles.addBtn, styles.addBtnOutline, pressed && { opacity: 0.85 }]}
@@ -1009,7 +1061,7 @@ export function FriendsTab({
 
         {newFriends.length > 0 ? (
           <View style={[styles.row, styles.requestRow]}>
-            {newFriends.length === 1 ? <Avatar name={newFriends[0].name} /> : null}
+            {newFriends.length === 1 ? <Avatar name={newFriends[0].name} uid={newFriends[0].id} /> : null}
             <View style={{ flex: 1, gap: 3 }}>
               <Text style={styles.name} numberOfLines={2}>
                 {t.newFriend(newFriends.map((f) => f.name).join(', '))}
@@ -1183,7 +1235,7 @@ export function FriendsTab({
                     style={({ pressed }) => [styles.nmRow, i === newThreads.length - 1 && { borderBottomWidth: 0 }, pressed && { backgroundColor: '#F7F8FB' }]}
                     accessibilityRole="button"
                   >
-                    <Avatar name={f.name} size={40} />
+                    <Avatar name={f.name} size={40} uid={f.id} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.nmName} numberOfLines={1}>
                         {f.name}
@@ -1255,11 +1307,27 @@ export function FriendsTab({
             </Pressable>
           </View>
         ) : (
-          list.map((f) => {
+          <>
+          <AvatarNudge lang={lang} />
+          {list.map((f, idx) => {
             const info = f.activityId ? activityInfo(f.activityId) : null;
             const same = !!f.activityId && f.activityId === myActivityId;
             const isMuted = mutes.includes(f.id);
+            // 1.6.5o: "ŞU AN ANDA · N" ve "DİĞERLERİ" başlıkları
+            const activeN = list.filter((x) => !!x.activityId).length;
+            const head =
+              idx === 0 && f.activityId
+                ? (lang as string) === 'tr'
+                  ? `ŞU AN ANDA · ${activeN}`
+                  : `IN A MOMENT NOW · ${activeN}`
+                : activeN > 0 && !f.activityId && !!list[idx - 1]?.activityId
+                  ? (lang as string) === 'tr'
+                    ? 'DİĞERLERİ'
+                    : 'OTHERS'
+                  : null;
             return (
+              <View key={f.id}>
+              {head ? <Text style={styles.grpKick}>{head}</Text> : null}
               <Pressable
                 key={f.id}
                 style={styles.row}
@@ -1273,7 +1341,7 @@ export function FriendsTab({
                 }}
                 accessibilityRole="button"
               >
-                <Avatar name={f.name} />
+                <Avatar name={f.name} uid={f.id} />
                 <View style={{ flex: 1, gap: 3 }}>
                   <View style={styles.nameRow}>
                     <Text style={styles.name} numberOfLines={1}>
@@ -1329,6 +1397,21 @@ export function FriendsTab({
                       )}
                     </Pressable>
                   )
+                ) : f.activityId && !f.official ? (
+                  // 1.6.5l: an seçmiş arkadaşla oyun (sohbet oyun seçenekleri açık gelir)
+                  <Pressable
+                    style={({ pressed }) => [styles.gameBtn, pressed && { opacity: 0.85 }]}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setChatGames(true);
+                      setChatFor(f);
+                    }}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={lang === 'tr' ? `${f.name} ile oyna` : `Play with ${f.name}`}
+                  >
+                    <Text style={styles.gameBtnText}>🎮</Text>
+                  </Pressable>
                 ) : null}
                 <Pressable
                   style={({ pressed }) => [styles.writeBtn, pressed && { opacity: 0.85 }]}
@@ -1344,8 +1427,10 @@ export function FriendsTab({
                   {pending[f.id] ? <View style={styles.writeDot} /> : null}
                 </Pressable>
               </Pressable>
+              </View>
             );
-          })
+          })}
+          </>
         )}
 
         {/* 1.6.4d: az arkadaşı olana bir arkadaş daha */}
@@ -1491,7 +1576,7 @@ export function FriendsTab({
         {actionFor ? (
           <>
             <View style={styles.sheetHead}>
-              <Avatar name={actionFor.name} />
+              <Avatar name={actionFor.name} uid={actionFor.id} />
               <Text style={styles.sheetName}>{actionFor.name}</Text>
             </View>
             <SheetOption
@@ -1535,12 +1620,15 @@ export function FriendsTab({
         myActivityId={myActivityId}
         activityInfo={activityInfo}
         suggestKey={chatSuggest}
+        openGames={chatGames}
         onClose={() => {
           setChatFor(null);
           setChatSuggest(null);
+          setChatGames(false);
           setTimeout(() => load(), 400);
         }}
         onPickActivity={(id) => onPickActivity?.(id)}
+        onGoNow={onGoNow}
         onAsk={(f) => ask(f)}
         onRemove={(f) => askRemove(f)}
         onReport={(f) => setReportFor(f)}
@@ -1804,6 +1892,7 @@ function SheetOption({
 }
 
 const styles = StyleSheet.create({
+  grpKick: { fontFamily: 'DMSans_700Bold', fontSize: 11, letterSpacing: 0.8, color: '#7A7F94', marginTop: 12, marginBottom: 6, marginLeft: 4 },
   root: { flex: 1, backgroundColor: BG },
   statusShade: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: BG },
   content: { paddingHorizontal: 20, gap: 14 },
@@ -2059,6 +2148,8 @@ const styles = StyleSheet.create({
   radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: '#B9BCC6', alignItems: 'center', justifyContent: 'center' },
   radioOn: { borderColor: ACCENT },
   radioDot: { width: 11, height: 11, borderRadius: 6, backgroundColor: ACCENT },
+  gameBtn: { backgroundColor: '#7C3AED', borderRadius: 999, height: 36, minWidth: 42, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center', marginRight: 6 },
+  gameBtnText: { fontSize: 17 },
 });
 
 // 1.6.4c: Sohbeti Arkadaşlar sekmesi dışında (Mesaj kutusu) açmak için: sor, çıkar, şikayet bu dosyadaki metinlerle
@@ -2072,7 +2163,13 @@ export function FriendChatHost({
   onClose,
   onPickActivity,
   onGone,
+  openGames,
+  suggestKey,
+  onGoNow,
 }: {
+  onGoNow?: () => void; // 1.6.5o
+  openGames?: boolean; // 1.6.5l
+  suggestKey?: string | null; // 1.6.5m: bildirimden gelen hazır mesaj
   lang: Lang;
   friend: Friend | null;
   topInset: number;
@@ -2117,6 +2214,21 @@ export function FriendChatHost({
             }
           },
         },
+        {
+          text: t.blockYes,
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await blockFriend(f.id);
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+              onClose();
+              onGone(f.id);
+              setTimeout(() => Alert.alert(t.blockYes, t.blockDone, [{ text: t.ok }]), 300);
+            } catch {
+              showError();
+            }
+          },
+        },
       ]);
     }, 300);
   }
@@ -2143,6 +2255,9 @@ export function FriendChatHost({
         bottomInset={bottomInset}
         myActivityId={myActivityId}
         activityInfo={activityInfo}
+        openGames={openGames}
+        suggestKey={suggestKey}
+        onGoNow={onGoNow}
         onClose={onClose}
         onPickActivity={onPickActivity}
         onAsk={ask}

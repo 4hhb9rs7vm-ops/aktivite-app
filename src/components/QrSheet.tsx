@@ -21,6 +21,8 @@ import {
 } from '@/lib/friends';
 import { Lang } from '@/lib/i18n';
 import { nameInitial } from '@/lib/me';
+import { useAvatar } from '@/lib/avatar';
+import { AvatarArt } from '@/components/AvatarArt';
 
 const INK = '#16161A';
 const SOFT = '#4A4E5A';
@@ -433,7 +435,14 @@ function ScanCode({ lang, onDone }: { lang: Lang; onDone: (name: string) => void
   );
 }
 
-export function Avatar({ name, size = 44 }: { name: string; size?: number }) {
+// 1.6.6a: uid verilirse ve kişinin avatarı varsa avatar çizilir; yoksa baş harf
+export function Avatar({ name, size = 44, uid }: { name: string; size?: number; uid?: string | null }) {
+  const cfg = useAvatar(uid);
+  if (cfg) return <AvatarArt cfg={cfg} size={size} />;
+  return <InitialAvatar name={name} size={size} />;
+}
+
+function InitialAvatar({ name, size }: { name: string; size: number }) {
   const [bg, fg] = avatarColors(name || '?');
   return (
     <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: bg, alignItems: 'center', justifyContent: 'center' }}>

@@ -116,8 +116,8 @@ export function momentMessage(activity: string, pct: string | null, url: string,
 export function inviteMessage(code: string, name: string | undefined, lang: 'tr' | 'en' | string): string {
   const url = inviteUrl(code, name);
   return lang === 'tr'
-    ? `Şu An'da arkadaşım ol 👀 Ne yaptığımı gör, "Hadi birlikte ders çalışalım" de 📚\nDavet kodum: ${code}\n${url}`
-    : `Be my friend on Şu An 👀 See what I'm up to and say "Let's study together" 📚\nMy invite code: ${code}\n${url}`;
+    ? `Şu An'da arkadaşım ol 👀 Ne yaptığımı gör, "Hadi birlikte ders çalışalım" de 📚\nUygulamayı açınca bu kodu gir: ${code}\n${url}`
+    : `Be my friend on Şu An 👀 See what I'm up to and say "Let's study together" 📚\nOpen the app and enter this code: ${code}\n${url}`;
 }
 
 // ---- Sunucu çağrıları ----

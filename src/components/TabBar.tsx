@@ -1,4 +1,4 @@
-// İnce alt menü: Şu An · Anketler · Mesajlar · Arkadaşlar · Ben (1.6.0: Rozetler, Mesaj kutusunun içinde)
+// İnce alt menü: Şu An · Arkadaşlar · Mesajlar · Anketler (1.6.4u: Ben sağ üstteki profil simgesinde)
 // Her sekmenin kendi rengi var (uygulamanın paletinden): boşta renkli çizgi simge,
 // seçilince dolu simge + aynı rengin açık tonunda kapsül. Dokununca simge hafifçe zıplar.
 import { useEffect, useRef, useState } from 'react';
@@ -8,9 +8,9 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Lang } from '@/lib/i18n';
 import { onPollsChanged, pollsBadge } from '@/lib/dailyQuestion';
 import { inboxUnreadCount, onInboxChanged } from '@/lib/inbox';
-import { friendUnseenTotal } from '@/lib/friendMsgs';
+import { okNokPending, onOkNokChanged } from '@/lib/oknok';
 
-export type TabId = 'now' | 'friends' | 'polls' | 'badges' | 'inbox' | 'me';
+export type TabId = 'now' | 'friends' | 'polls' | 'badges' | 'inbox' | 'me' | 'oknok';
 
 export const TAB_BAR_HEIGHT = 64;
 
@@ -21,6 +21,7 @@ const LABELS: Record<TabId, { tr: string; en: string }> = {
   polls: { tr: 'Anketler', en: 'Polls' },
   badges: { tr: 'Rozetler', en: 'Badges' },
   inbox: { tr: 'Mesajlar', en: 'Inbox' },
+  oknok: { tr: 'OK/NOK', en: 'OK/NOK' },
   friends: { tr: 'Arkadaşlar', en: 'Friends' },
   me: { tr: 'Ben', en: 'Me' },
 };
@@ -34,6 +35,7 @@ const STYLE: Record<
   polls: { on: 'chatbubbles', off: 'chatbubbles-outline', color: '#D97706', bg: '#FFF1D6' }, // anket sarısı
   badges: { on: 'ribbon', off: 'ribbon-outline', color: '#DB2777', bg: '#FCE7F3' }, // rozet pembesi
   inbox: { on: 'mail', off: 'mail-outline', color: '#DB2777', bg: '#FCE7F3' }, // pembe (eski Rozetler rengi)
+  oknok: { on: 'thumbs-up', off: 'thumbs-up-outline', color: '#0891B2', bg: '#DDF4FA' }, // 1.6.5d: OK mu NOK mu (camgöbeği)
   friends: { on: 'people', off: 'people-outline', color: '#0E9F6E', bg: '#DDF5EA' }, // yeşil
   me: { on: 'person-circle', off: 'person-circle-outline', color: '#0F2A52', bg: '#E4EAF3' }, // lacivert
 };
@@ -103,27 +105,23 @@ export function TabBar({
   showBadges?: boolean; // 1.6.0'dan beri kullanılmıyor: Rozetler, Mesaj kutusunun içinde
   bottomInset: number;
 }) {
-  // Sıra: Şu An · Anketler · Mesajlar · Arkadaşlar · Ben (Arkadaşlar ve Ben yan yana)
+  // 1.6.4u: Şu An · Arkadaşlar · Mesajlar · Anketler. Arkadaş olanlar çok daha fazla geri dönüyor, Arkadaşlar başparmağa yakın.
+  // "Ben" alt menüde değil, her sekmenin sağ üstündeki profil simgesinden açılır.
   const tabs: TabId[] = ['now'];
-  if (showPolls) tabs.push('polls');
-  tabs.push('inbox');
   if (showFriends) tabs.push('friends');
-  tabs.push('me');
+  tabs.push('inbox');
+  if (showPolls) tabs.push('oknok'); // 1.6.5d: Mesajlar ile Anketler arasında
+  if (showPolls) tabs.push('polls');
   void showBadges;
 
   // 1.6.0b: Mesajlar sekmesinde kırmızı rakam: son açılıştan beri gelen mesaj sayısı
   const [inboxCount, setInboxCount] = useState(0);
-  const [friendsCount, setFriendsCount] = useState(0); // 1.6.4c: arkadaşından gelen mesaj
   useEffect(() => {
     let alive = true;
     const refresh = () => {
       inboxUnreadCount()
         .then((v) => alive && setInboxCount(v))
         .catch(() => {});
-      if (showFriends)
-        friendUnseenTotal()
-          .then((v) => alive && setFriendsCount(v))
-          .catch(() => {});
     };
     refresh();
     const off = onInboxChanged(refresh);
@@ -166,6 +164,31 @@ export function TabBar({
     };
   }, [showPolls, lang, active]);
 
+  // 1.6.5d: OK/NOK sekmesinde turuncu nokta: bugünün kartları çözülmedi
+  const [oknokDot, setOknokDot] = useState(false);
+  useEffect(() => {
+    if (!showPolls) {
+      setOknokDot(false);
+      return;
+    }
+    let alive = true;
+    const refresh = () => {
+      okNokPending()
+        .then((v) => alive && setOknokDot(v))
+        .catch(() => {});
+    };
+    refresh();
+    const off = onOkNokChanged(refresh);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') refresh();
+    });
+    return () => {
+      alive = false;
+      off();
+      sub.remove();
+    };
+  }, [showPolls, active]);
+
   return (
     <View
       style={[styles.bar, { height: TAB_BAR_HEIGHT + bottomInset, paddingBottom: bottomInset }]}
@@ -177,8 +200,8 @@ export function TabBar({
           id={t}
           on={t === active}
           label={LABELS[t][lang]}
-          dot={t !== active && t === 'polls' && pollsDot}
-          count={t !== active && t === 'inbox' ? inboxCount : t !== active && t === 'friends' ? friendsCount : 0}
+          dot={t !== active && ((t === 'polls' && pollsDot) || (t === 'oknok' && oknokDot))}
+          count={t !== active && t === 'inbox' ? inboxCount : 0}
           onPress={() => onChange(t)}
         />
       ))}

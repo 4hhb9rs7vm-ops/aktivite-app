@@ -44,14 +44,17 @@ import {
   type InboxItem,
   type Totals,
 } from '@/lib/inbox';
+import { Avatar } from '@/components/QrSheet';
 import { BadgesTab } from '@/components/BadgesTab';
 import { requestNotificationPermission } from '@/lib/notifications';
 import { registerPushToken } from '@/lib/ask';
-import { friendOfferStates, getIncomingOffers, offerFriend, offerFriendGroup, type IncomingOffer, type OfferState } from '@/lib/friends';
+import { friendOfferStates, getFriends, getIncomingOffers, offerFriend, offerFriendGroup, type Friend, type IncomingOffer, type OfferState } from '@/lib/friends';
 import { FriendProfileSheet } from '@/components/FriendProfileSheet';
 import { NotifNudge } from '@/components/NotifNudge';
-import type { ActivityInfo } from '@/components/FriendsTab';
-import { getFriendThreads, threadNew, type FmsgThreadRow } from '@/lib/friendMsgs';
+import { FriendChatHost, type ActivityInfo } from '@/components/FriendsTab';
+import { GAME_META, getMyGameTurns, openRandomGames, type GameTurn } from '@/lib/games';
+import { ProfileButton } from '@/components/ProfileButton';
+import { getFriendThreads, loadFmsgCatalog, onOpenChat, threadLine, threadNew, threadTime, type FmsgThreadRow } from '@/lib/friendMsgs';
 import { planByKey } from '@/lib/plan';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
@@ -64,8 +67,14 @@ const BG = '#F6F7FB';
 
 const TEXT = {
   tr: {
-    title: 'Mesaj kutusu',
+    title: 'Mesajlar',
     sub: 'Arkadaşlarından ve aynı anı yaşayanlardan',
+    segChats: 'Sohbetler',
+    segMoments: 'Anlardan',
+    chatsKick: 'SOHBETLER',
+    chatsEmptyTitle: 'Henüz sohbetin yok',
+    chatsEmptyBody: 'Arkadaşlarından birine hazır bir mesajla yaz, sohbetin burada görünsün.',
+    chatsEmptyBtn: 'Arkadaşlarıma git →',
     since: 'İLK GÜNDEN BERİ',
     days: (n: number) => (n <= 1 ? 'Bugün geldin' : `${n} gündür buradasın`),
     selam: 'selam',
@@ -178,7 +187,13 @@ const TEXT = {
     pStreak: (n: number) => `🔥 ${n} gündür planına uyuyorsun`,
   },
   en: {
-    title: 'Inbox',
+    title: 'Messages',
+    segChats: 'Chats',
+    segMoments: 'From moments',
+    chatsKick: 'CHATS',
+    chatsEmptyTitle: 'No chats yet',
+    chatsEmptyBody: 'Send a friend a ready-made message and the chat shows up here.',
+    chatsEmptyBtn: 'Go to my friends →',
     sub: 'From your friends and people in the same moment',
     since: 'SINCE DAY ONE',
     days: (n: number) => (n <= 1 ? 'You joined today' : `Here for ${n} days`),
@@ -313,6 +328,7 @@ type Props = {
   activityInfo?: (id: string) => ActivityInfo | null;
   onPickActivity?: (id: string) => void;
   onOpenFriends?: () => void;
+  onOpenMe?: () => void; // 1.6.4u: sağ üstte profil
 };
 
 export function InboxTab({
@@ -327,17 +343,29 @@ export function InboxTab({
   activityInfo,
   onPickActivity,
   onOpenFriends,
+  onOpenMe,
 }: Props) {
   const tx = (lang as string) === 'tr' ? TEXT.tr : TEXT.en;
   const tr = (lang as string) === 'tr';
   // 1.6.4c: arkadaş sohbetleri (en üstte)
   const [threads, setThreads] = useState<FmsgThreadRow[] | null>(null);
-  const newThreads = (threads ?? []).filter((x) => threadNew(x) > 0);
+  // 1.6.4y: Ekip kutusundaki (sadece otomatik) sohbetler yeni sayısına girmez
+  const newThreads = (threads ?? []).filter((x) => !x.box && threadNew(x) > 0);
+  const [boxOpen, setBoxOpen] = useState(false);
   const newCount = newThreads.reduce((n, x) => n + threadNew(x), 0);
   // 1.6.4e: bana gelen arkadaşlık teklifleri (en üstte)
   const [incoming, setIncoming] = useState<IncomingOffer[]>([]);
   const incomingIds = new Set(incoming.map((x) => x.event));
   const [days, setDays] = useState<InboxDay2[] | null>(null);
+  // 1.6.4u: Mesajlar iki bölüm: Sohbetler (arkadaşlar) / Anlardan (aynı anı yaşayanlar)
+  const [seg, setSeg] = useState<'chats' | 'moments' | null>(null);
+  const [friendList, setFriendList] = useState<Friend[]>([]);
+  const [chatFriend, setChatFriend] = useState<Friend | null>(null);
+  const [gameTurns, setGameTurns] = useState<GameTurn[]>([]); // 1.6.5l
+  const [chatSuggest, setChatSuggest] = useState<string | null>(null); // 1.6.5m
+  const [daysLoaded, setDaysLoaded] = useState(0); // 1.6.5o
+  const [momentsViewed, setMomentsViewed] = useState(false); // 1.6.5p: Anlardan açıldıysa "yeni"ler sayılmaz
+  const [incOpen, setIncOpen] = useState(false); // 1.6.5o: 2'den fazla arkadaşlık teklifi katlanır
   const [more, setMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -396,18 +424,44 @@ export function InboxTab({
       loadOffers(page.days);
       setMore(page.more);
       setFailed(false);
-      markInboxSeen().catch(() => {});
-      markInboxSeenAt().catch(() => {});
+      // 1.6.5o: "görüldü" artık Anlardan bölümü açılınca işaretlenir (aşağıdaki useEffect)
+      setDaysLoaded((n) => n + 1);
     } else {
       setDays((d) => d ?? []);
       setFailed(true);
     }
   }, []);
 
+  // 1.6.5m: arkadaş bildirimine dokununca TAM O kişinin sohbeti açılır.
+  // Açık bir sohbet varsa önce kapanır, sonra (iOS'ta iki pencere çakışmasın diye) kısa bir beklemeyle yenisi açılır.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = onOpenChat(async (id, suggest) => {
+      setChatFriend(null);
+      const fl = await getFriends().catch(() => null);
+      if (!alive.current) return;
+      if (fl) setFriendList(fl);
+      const f = fl?.find((x) => x.id === id) ?? fallbackFriend(id, tr ? 'Bir arkadaşın' : 'A friend', null);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!alive.current) return;
+        setChatSuggest(suggest);
+        setChatFriend(f);
+      }, 450);
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
   const loadThreads = useCallback(async () => {
-    const [rows, inc] = await Promise.all([getFriendThreads(), getIncomingOffers()]);
+    // 1.6.5q: mesaj metinleri katalogdan gelir; Mesajlar doğrudan açılınca katalog yüklenmemiş olabiliyordu (satırlar boş görünüyordu)
+    const [rows, inc, fl, gt] = await Promise.all([getFriendThreads(), getIncomingOffers(), getFriends().catch(() => null), getMyGameTurns(), loadFmsgCatalog().catch(() => [])]);
     if (!alive.current) return;
+    setGameTurns(gt);
     if (rows) setThreads(rows);
+    if (fl) setFriendList(fl);
     if (inc) {
       setIncoming(inc);
       // Kartlar bu teklifleri de "gelen teklif" olarak bilsin (cevaplanınca ikisi birlikte güncellenir)
@@ -1116,11 +1170,150 @@ export function InboxTab({
     if (it.t === 'got') return !it.reply && !!findReaction(it.activity, it.key)?.replies?.length;
     return false;
   };
+  // 1.6.5q: arkadaş listesinde olmayan (profilsiz) kişi için sohbet açabilmek üzere asgari kayıt
+  const fallbackFriend = (id: string, name: string, activityId: string | null): Friend => ({
+    id,
+    name,
+    activityId,
+    moodHidden: false,
+    startedAt: null,
+    occupation: null,
+    via: null,
+    since: null,
+  });
+  // 1.6.5o: aynı anın mesajları bir arada; bekleyen/yeni olan an önce
+  const groupByMoment = (items: InboxItem[]) => {
+    const out: { activity: string; items: InboxItem[] }[] = [];
+    for (const it of items) {
+      const g = out.find((x) => x.activity === it.activity);
+      if (g) g.items.push(it);
+      else out.push({ activity: it.activity, items: [it] });
+    }
+    const hot = (g: { items: InboxItem[] }) => g.items.some((it) => isWaiting(it, today) || isNew(it.at));
+    return [...out.filter(hot), ...out.filter((g) => !hot(g))];
+  };
   const ordered = (d: InboxDay2) =>
     d.day !== today ? d.items : [...d.items.filter((it) => isWaiting(it, d.day)), ...d.items.filter((it) => !isWaiting(it, d.day))];
 
   // Cevaplanmamış ya da az önce arkadaş olunan teklifler (hayır denenler kaybolur)
   const incomingOpen = incoming.filter((x) => offers[x.event] === 'incoming' || offers[x.event] === 'friends');
+  // 1.6.4u: bölüm sayıları ve hangi bölümle açılacağı (yeni sohbet/teklif varsa Sohbetler)
+  // 1.6.4x: Şu An Ekibi en üstte sabit
+  const isOfficial = (id: string) => !!friendList.find((x) => x.id === id)?.official;
+  const threadsAll = [...(threads ?? [])]
+    .filter((x) => !x.box)
+    // 1.6.5m: okunmamış mesajı olan sohbetler en üstte (Şu An Ekibi sabit kalır), sonra en yeni
+    .sort(
+      (a, b) =>
+        Number(isOfficial(b.friend)) - Number(isOfficial(a.friend)) ||
+        Number(threadNew(b) > 0) - Number(threadNew(a) > 0) ||
+        Date.parse(b.at) - Date.parse(a.at)
+    );
+  // 1.6.4y: Ekip hesabında sadece otomatik mesajların geçtiği sohbetler tek satırda toplanır
+  const boxRows = [...(threads ?? [])].filter((x) => x.box).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const boxToday = boxRows.filter((x) => {
+    const t = Date.parse(x.at);
+    return Number.isFinite(t) && new Date(t).toDateString() === new Date().toDateString();
+  }).length;
+
+  const renderThread = (th: FmsgThreadRow) => {
+    const nm0 = friendList.find((x) => x.id === th.friend)?.name || th.name || tx.thSomeone;
+    // 1.6.5q: profili olmayan kişi arkadaş listesinde dönmüyor; sohbet yine de açılabilsin
+    const f = friendList.find((x) => x.id === th.friend) ?? fallbackFriend(th.friend, nm0, th.activity);
+    const n = th.box ? 0 : threadNew(th);
+    const nm = nm0;
+    const act = th.activity && activityInfo ? activityInfo(th.activity) : null;
+    return (
+      <Pressable
+        key={th.friend}
+        disabled={!f}
+        onPress={() => {
+          Haptics.selectionAsync().catch(() => {});
+          if (f) setChatFriend(f);
+        }}
+        style={({ pressed }) => [styles.cvRow, th.box && styles.cvRowBox, pressed && { opacity: 0.85 }]}
+        accessibilityRole="button"
+      >
+        <Avatar name={nm} size={42} uid={th.friend} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <View style={styles.cvTop}>
+            <Text style={styles.cvName} numberOfLines={1}>
+              {nm}
+              {f?.official ? <Text style={styles.cvOfficial}>{tr ? '  ✓ resmi' : '  ✓ official'}</Text> : null}
+            </Text>
+            <Text style={styles.cvTime}>{threadTime(th.at, tr)}</Text>
+          </View>
+          {act ? (
+            <Text style={styles.cvAct} numberOfLines={1}>
+              {act.name}
+            </Text>
+          ) : null}
+          <View style={styles.cvBottom}>
+            <Text style={[styles.cvLine, n > 0 && styles.cvLineNew]} numberOfLines={1}>
+              {threadLine({ ...th, name: nm }, tr)}
+            </Text>
+            {n > 0 ? (
+              <View style={styles.segCnt}>
+                <Text style={styles.segCntText}>{n > 9 ? '9+' : String(n)}</Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </Pressable>
+    );
+  };
+
+  const boxBlock = boxRows.length ? (
+    <>
+      <Pressable
+        onPress={() => {
+          Haptics.selectionAsync().catch(() => {});
+          setBoxOpen((v) => !v);
+        }}
+        style={({ pressed }) => [styles.boxRow, pressed && { opacity: 0.85 }]}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: boxOpen }}
+      >
+        <View style={styles.boxIcon}>
+          <Text style={{ fontSize: 20 }}>🤖</Text>
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.cvName}>{tr ? 'Ekip kutusu' : 'Team inbox'}</Text>
+          <Text style={styles.boxSub} numberOfLines={1}>
+            {tr
+              ? `${boxRows.length} kişi · bugün ${boxToday} yeni · cevaplar otomatik`
+              : `${boxRows.length} people · ${boxToday} new today · auto-replied`}
+          </Text>
+        </View>
+        <Text style={styles.boxChevron}>{boxOpen ? '▴' : '▾'}</Text>
+      </Pressable>
+      {boxOpen ? (
+        <View style={styles.boxList}>
+          <Text style={styles.boxNote}>
+            {tr
+              ? 'Bu kişilere sadece otomatik mesajlar gitti. Birine kendin yazarsan sohbet yukarıdaki listene geçer.'
+              : 'Only automatic messages so far. Write to someone yourself and the chat moves to your list.'}
+          </Text>
+          {boxRows.map(renderThread)}
+        </View>
+      ) : null}
+    </>
+  ) : null;
+  const chatsCount = newCount + incomingOpen.length;
+  const todayDay = (days ?? []).find((d) => d.day === today);
+  // 1.6.5o: Anlardan sayısı: cevap bekleyenler + son bakıştan beri gelen her şey
+  // 1.6.5p: görüldükten sonra sadece cevap bekleyenler sayılır (cevaplanan/okunan sayıdan düşer)
+  const hotItem = (it: InboxItem, day: string) => isWaiting(it, day) || (!momentsViewed && isNew(it.at));
+  const momentsCount = todayDay ? todayDay.items.filter((it) => hotItem(it, today)).length : 0;
+  const segNow: 'chats' | 'moments' =
+    seg ?? (chatsCount > 0 ? 'chats' : momentsCount > 0 ? 'moments' : threadsAll.length ? 'chats' : 'moments');
+  // 1.6.5o: Anlardan bölümü görüldüyse işaretle (Sohbetler'deyken anlar "görüldü" sayılmasın)
+  useEffect(() => {
+    if (segNow !== 'moments' || !daysLoaded) return;
+    setMomentsViewed(true);
+    markInboxSeen().catch(() => {});
+    markInboxSeenAt().catch(() => {});
+  }, [segNow, daysLoaded]);
 
   return (
     <View style={{ flex: 1, backgroundColor: BG }}>
@@ -1129,203 +1322,333 @@ export function InboxTab({
         contentContainerStyle={{ paddingTop: topInset + 12, paddingHorizontal: 16, paddingBottom: bottomSpace + 24 }}
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.title}>{tx.title}</Text>
-        <Text style={styles.subtitle}>{tx.sub}</Text>
+        <View style={styles.headRow}>
+          <Text style={styles.title}>{tx.title}</Text>
+          {onOpenMe ? <ProfileButton lang={lang} onPress={onOpenMe} /> : null}
+        </View>
+        <View style={styles.seg}>
+          {(['chats', 'moments'] as const).map((k) => {
+            const on = segNow === k;
+            const n = k === 'chats' ? chatsCount : momentsCount;
+            return (
+              <Pressable
+                key={k}
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setSeg(k);
+                }}
+                style={[styles.segBtn, on && styles.segOn]}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: on }}
+              >
+                <Text style={[styles.segText, on && styles.segTextOn]}>{k === 'chats' ? tx.segChats : tx.segMoments}</Text>
+                {n > 0 ? (
+                  <View style={styles.segCnt}>
+                    <Text style={styles.segCntText}>{n > 9 ? '9+' : String(n)}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
         {matched ? (
           <Pressable onPress={() => setMatched(null)} style={styles.matched} accessibilityRole="button">
             <Text style={styles.matchedText}>{tx.fMatched(matched)}</Text>
           </Pressable>
         ) : null}
 
-        {/* 1.6.0b: bildirim seçimi (bir kez sorulur, en alttan değiştirilebilir) */}
-        {days !== null && (nMode === null || nAsking) ? (
-          <View style={styles.nCard}>
-            <Text style={styles.nTitle}>{tx.nAsk}</Text>
-            <Text style={styles.nSub}>{tx.nSub}</Text>
-            <View style={styles.nChips}>
-              {(['instant', 'limited', 'off'] as NotifyMode[]).map((m) => (
-                <Pressable
-                  key={m}
-                  onPress={() => chooseNotify(m)}
-                  disabled={nBusy}
-                  style={({ pressed }) => [styles.chip, styles.nChip, pressed && { opacity: 0.8 }]}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.chipText} numberOfLines={1}>
-                    {m === 'instant' ? tx.nInstant : m === 'limited' ? tx.nLimited : tx.nOff}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        ) : null}
-        {nJust && !nDenied ? <Text style={styles.nDone}>{tx.nDone[nJust]}</Text> : null}
-        {nDenied ? <Text style={styles.nDenied}>{tx.nDenied}</Text> : null}
-
-        {/* 1.6.4e: arkadaşlık teklifleri en üstte */}
-        {incomingOpen.length ? (
+        {segNow === 'chats' ? (
           <>
-            <View style={styles.kickRow}>
-              <Text style={[styles.kick, { marginTop: 0, marginBottom: 0 }]}>{tx.incKick}</Text>
-              <View style={styles.kickNew}>
-                <Text style={styles.kickNewText}>{incomingOpen.length}</Text>
-              </View>
-            </View>
-            {incomingOpen.map((x) => (
-              <IncomingCard key={x.event} x={x} />
-            ))}
-          </>
-        ) : null}
-
-        {/* 1.6.4c: arkadaşlarından yeni mesaj varsa tek kart; sohbetler Arkadaşlar sekmesinde */}
-        {newThreads.length && onOpenFriends ? (
-          <Pressable onPress={onOpenFriends} style={({ pressed }) => [styles.fmCard, pressed && { opacity: 0.85 }]} accessibilityRole="button">
-            <View style={styles.fmIcon}>
-              <Text style={{ fontSize: 18 }}>💬</Text>
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.fmTitle}>{tx.fmTitle(newCount)}</Text>
-              <Text style={styles.fmSub} numberOfLines={1}>
-                {tx.fmSub(newThreads.map((x) => x.name || tx.thSomeone).slice(0, 3).join(', '))}
-              </Text>
-            </View>
-            <View style={styles.fmCnt}>
-              <Text style={styles.fmCntText}>{newCount > 9 ? '9+' : String(newCount)}</Text>
-            </View>
-          </Pressable>
-        ) : null}
-
-        {days !== null && showWelcome ? (
-          <View style={styles.wCard}>
-            <View style={styles.wFromRow}>
-              <View style={styles.wLogo}>
-                <Text style={styles.wLogoText}>Ş</Text>
-              </View>
-              <Text style={styles.wFrom}>{tx.wFrom}</Text>
-            </View>
-            <Text style={styles.wTitle}>{tx.wTitle}</Text>
-            {tx.wLines.map((l) => (
-              <Text key={l} style={styles.wLine}>
-                {l}
-              </Text>
-            ))}
-            <View style={styles.wBtns}>
+            {/* 1.6.5o: SENİ BEKLİYOR: arkadaşlık teklifleri + oyun sırası, tek satırlık şeritler */}
+            {incomingOpen.length || gameTurns.length ? <Text style={[styles.kick, { marginTop: 6 }]}>{tr ? 'SENİ BEKLİYOR' : 'WAITING FOR YOU'}</Text> : null}
+            {incomingOpen.length > 2 && !incOpen ? (
               <Pressable
                 onPress={() => {
-                  closeWelcome();
-                  onOpenNow();
+                  Haptics.selectionAsync().catch(() => {});
+                  setIncOpen(true);
                 }}
-                style={({ pressed }) => [styles.wPick, pressed && { opacity: 0.85 }]}
+                style={({ pressed }) => [styles.reqRow, pressed && { opacity: 0.9 }]}
                 accessibilityRole="button"
               >
-                <Text style={styles.wPickText}>{tx.wPick}</Text>
+                <View style={styles.reqAvs}>
+                  {incomingOpen.slice(0, 3).map((x, i) => (
+                    <View key={x.event} style={[styles.reqAv, i > 0 && { marginLeft: -8 }]}>
+                      <Text style={{ fontSize: 12 }}>👋</Text>
+                    </View>
+                  ))}
+                </View>
+                <Text style={styles.reqText}>{tr ? `${incomingOpen.length} arkadaşlık teklifi` : `${incomingOpen.length} friend requests`}</Text>
+                <Text style={styles.reqGo}>›</Text>
               </Pressable>
-              <Pressable onPress={closeWelcome} hitSlop={8} accessibilityRole="button">
-                <Text style={styles.wOk}>{tx.wOk}</Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
-
-        {days === null ? (
-          <ActivityIndicator style={{ marginTop: 40 }} color={BRAND} />
-        ) : feed.length === 0 && showWelcome ? null : feed.length === 0 ? (
-          <View style={styles.empty}>
-            <Text style={{ fontSize: 48 }}>📭</Text>
-            <Text style={styles.emptyTitle}>{tx.emptyTitle}</Text>
-            <Text style={styles.emptyBody}>{failed ? tx.error : tx.emptyBody}</Text>
-            {!failed ? (
-              <Pressable onPress={onOpenNow} style={styles.emptyBtn} accessibilityRole="button">
-                <Text style={styles.emptyBtnText}>{tx.emptyBtn}</Text>
+            ) : incomingOpen.length ? (
+              <>
+                {incomingOpen.map((x) => (
+                  <IncomingCard key={x.event} x={x} />
+                ))}
+                {incomingOpen.length > 2 ? (
+                  <Pressable onPress={() => setIncOpen(false)} hitSlop={8} style={{ alignSelf: 'center', paddingVertical: 6 }} accessibilityRole="button">
+                    <Text style={styles.reqFold}>{tr ? 'Topla ▴' : 'Collapse ▴'}</Text>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : null}
+            {gameTurns.length ? (
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  // 1.6.5r: rastgele (isimsiz) oyunda sıra sendeyse oyun ekranı açılır
+                  const g0 = gameTurns[0];
+                  if (g0.random) {
+                    openRandomGames(null);
+                    return;
+                  }
+                  const f = friendList.find((x) => x.id === g0.friend);
+                  if (f) setChatFriend(f);
+                }}
+                style={({ pressed }) => [styles.gameRow, pressed && { opacity: 0.9 }]}
+                accessibilityRole="button"
+              >
+                <Text style={styles.gameRowText} numberOfLines={1}>
+                  {gameTurns.length === 1 && gameTurns[0].random
+                    ? tr
+                      ? `🎲 Rastgele ${GAME_META[gameTurns[0].kind].tr} · sıra sende`
+                      : `🎲 Random ${GAME_META[gameTurns[0].kind].en} · your turn`
+                    : tr
+                      ? `🎮 ${gameTurns.length} oyunda sıra sende`
+                      : `🎮 Your turn in ${gameTurns.length} game${gameTurns.length > 1 ? 's' : ''}`}
+                </Text>
+                <View style={styles.gameRowBtn}>
+                  <Text style={styles.gameRowBtnText}>{tr ? 'Oyna ›' : 'Play ›'}</Text>
+                </View>
               </Pressable>
             ) : null}
-          </View>
-        ) : (
-          <>
-            {shown.map((d) => (
-              <View key={d.day}>
-                <Text style={styles.day}>{dayName(d.day)}</Text>
-                {d.plan ? <PlanCard p={d.plan} /> : null}
-                {d.summary ? <Summary s={d.summary} /> : null}
-                {ordered(d).map((it, i) => (
-                  <Item key={`${it.t}:${it.activity}:${it.key}:${'id' in it ? it.id : i}`} day={d.day} item={it} />
-                ))}
-                {d.selam || badgeDays[d.day]?.length ? (
-                  <View style={styles.card}>
-                    {d.selam ? <Text style={styles.line}>{tx.selamGot}</Text> : null}
-                    {d.selam && d.day === today && (selamPending.length > 0 || selamDone) ? (
-                      selamDone ? (
-                        <Text style={styles.done}>{tx.selamSent}</Text>
-                      ) : (
-                        <Pressable
-                          onPress={selamBack}
-                          disabled={selamBusy}
-                          style={({ pressed }) => [styles.chip, styles.selamBtn, pressed && { opacity: 0.8 }]}
-                          accessibilityRole="button"
-                        >
-                          {selamBusy ? <ActivityIndicator size="small" color={NAVY} /> : <Text style={styles.chipText}>{tx.selamBack}</Text>}
-                        </Pressable>
-                      )
-                    ) : null}
-                    {(badgeDays[d.day] ?? []).map((id) => (
-                      <Pressable key={id} onPress={showBadges ? () => setBadgesOpen(true) : undefined} accessibilityRole="button">
-                        <Text style={[styles.line, d.selam && { marginTop: 4 }]}>{tx.newBadge(badgeName(id, lang))}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
+
+            {threadsAll.length || boxRows.length ? (
+              <>
+                <Text style={[styles.kick, incomingOpen.length || gameTurns.length ? null : { marginTop: 6 }]}>{tx.chatsKick}</Text>
+                {boxBlock}
+                {threadsAll.map(renderThread)}
+              </>
+            ) : threads !== null && !incomingOpen.length ? (
+              <View style={styles.empty}>
+                <Text style={{ fontSize: 44 }}>💬</Text>
+                <Text style={styles.emptyTitle}>{tx.chatsEmptyTitle}</Text>
+                <Text style={styles.emptyBody}>{tx.chatsEmptyBody}</Text>
+                {onOpenFriends ? (
+                  <Pressable onPress={onOpenFriends} style={styles.emptyBtn} accessibilityRole="button">
+                    <Text style={styles.emptyBtnText}>{tx.chatsEmptyBtn}</Text>
+                  </Pressable>
                 ) : null}
               </View>
-            ))}
-            {folded ? (
-              <Pressable onPress={() => setUnfolded(true)} style={styles.fold} accessibilityRole="button">
-                <Text style={styles.foldText}>{tx.fold}</Text>
-                <Text style={styles.foldText}>›</Text>
-              </Pressable>
-            ) : more ? (
-              <Pressable onPress={loadOlder} style={styles.olderBtn} accessibilityRole="button">
-                {loadingMore ? <ActivityIndicator color={BRAND} /> : <Text style={styles.olderText}>{tx.older}</Text>}
-              </Pressable>
             ) : null}
           </>
-        )}
+        ) : (
+          <>
+            {/* 1.6.0b: bildirim seçimi (bir kez sorulur, en alttan değiştirilebilir) */}
+            {days !== null && (nMode === null || nAsking) ? (
+              <View style={styles.nCard}>
+                <Text style={styles.nTitle}>{tx.nAsk}</Text>
+                <Text style={styles.nSub}>{tx.nSub}</Text>
+                <View style={styles.nChips}>
+                  {(['instant', 'limited', 'off'] as NotifyMode[]).map((m) => (
+                    <Pressable
+                      key={m}
+                      onPress={() => chooseNotify(m)}
+                      disabled={nBusy}
+                      style={({ pressed }) => [styles.chip, styles.nChip, pressed && { opacity: 0.8 }]}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.chipText} numberOfLines={1}>
+                        {m === 'instant' ? tx.nInstant : m === 'limited' ? tx.nLimited : tx.nOff}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+            {nJust && !nDenied ? <Text style={styles.nDone}>{tx.nDone[nJust]}</Text> : null}
+            {nDenied ? <Text style={styles.nDenied}>{tx.nDenied}</Text> : null}
 
-        {nMode && !nAsking ? (
-          <Pressable onPress={() => setNAsking(true)} style={styles.nRow} accessibilityRole="button">
-            <Text style={styles.nRowText}>{tx.nRow(tx.nNames[nMode] ?? '')}</Text>
-            <Text style={styles.nRowLink}>{tx.nChange}</Text>
-          </Pressable>
-        ) : null}
-
-        {/* İlk günden beri: en altta, küçük */}
-        <View style={styles.sum}>
-          <View style={styles.sumHead}>
-            <Text style={styles.sumKicker}>{tx.since}</Text>
-            <Text style={styles.sumDays}>{tx.days(daysHere)}</Text>
-          </View>
-          {boxes.length ? (
-            <View style={styles.boxes}>
-              {boxes.map((b) => (
-                <Pressable
-                  key={b.label}
-                  onPress={b.onPress}
-                  disabled={!b.onPress}
-                  style={({ pressed }) => [styles.box, pressed && b.onPress ? { opacity: 0.8 } : null]}
-                  accessibilityRole={b.onPress ? 'button' : undefined}
-                >
-                  <Text style={styles.boxN}>{b.n.toLocaleString((lang as string) === 'tr' ? 'tr-TR' : 'en-US')}</Text>
-                  <Text style={styles.boxL} numberOfLines={1}>
-                    {b.label}
+            {days !== null && showWelcome ? (
+              <View style={styles.wCard}>
+                <View style={styles.wFromRow}>
+                  <View style={styles.wLogo}>
+                    <Text style={styles.wLogoText}>Ş</Text>
+                  </View>
+                  <Text style={styles.wFrom}>{tx.wFrom}</Text>
+                </View>
+                <Text style={styles.wTitle}>{tx.wTitle}</Text>
+                {tx.wLines.map((l) => (
+                  <Text key={l} style={styles.wLine}>
+                    {l}
                   </Text>
+                ))}
+                <View style={styles.wBtns}>
+                  <Pressable
+                    onPress={() => {
+                      closeWelcome();
+                      onOpenNow();
+                    }}
+                    style={({ pressed }) => [styles.wPick, pressed && { opacity: 0.85 }]}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.wPickText}>{tx.wPick}</Text>
+                  </Pressable>
+                  <Pressable onPress={closeWelcome} hitSlop={8} accessibilityRole="button">
+                    <Text style={styles.wOk}>{tx.wOk}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+
+            {days === null ? (
+              <ActivityIndicator style={{ marginTop: 40 }} color={BRAND} />
+            ) : feed.length === 0 && showWelcome ? null : feed.length === 0 ? (
+              <View style={styles.empty}>
+                <Text style={{ fontSize: 48 }}>📭</Text>
+                <Text style={styles.emptyTitle}>{tx.emptyTitle}</Text>
+                <Text style={styles.emptyBody}>{failed ? tx.error : tx.emptyBody}</Text>
+                {!failed ? (
+                  <Pressable onPress={onOpenNow} style={styles.emptyBtn} accessibilityRole="button">
+                    <Text style={styles.emptyBtnText}>{tx.emptyBtn}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : (
+              <>
+                {shown.map((d) => (
+                  <View key={d.day}>
+                    <Text style={styles.day}>{dayName(d.day)}</Text>
+                    {d.plan ? <PlanCard p={d.plan} /> : null}
+                    {d.summary ? <Summary s={d.summary} /> : null}
+                    {d.day === today
+                      ? groupByMoment(ordered(d)).map((g) => {
+                          // 1.6.5o: bugünün anları gruplu, her anın yanında kırmızı sayı
+                          const n = g.items.filter((it) => hotItem(it, d.day)).length;
+                          return (
+                            <View key={`g:${g.activity}`}>
+                              <View style={styles.grpHead}>
+                                <Text style={[styles.grpTitle, !n && { color: '#8A93A6' }]} numberOfLines={1}>
+                                  {momentLabel(g.activity, lang)}
+                                </Text>
+                                {n > 0 ? (
+                                  <View style={styles.segCnt}>
+                                    <Text style={styles.segCntText}>{n > 9 ? '9+' : String(n)}</Text>
+                                  </View>
+                                ) : null}
+                              </View>
+                              {g.items.map((it, i) => (
+                                <Item key={`${it.t}:${it.activity}:${it.key}:${'id' in it ? it.id : i}`} day={d.day} item={it} />
+                              ))}
+                            </View>
+                          );
+                        })
+                      : ordered(d).map((it, i) => (
+                          <Item key={`${it.t}:${it.activity}:${it.key}:${'id' in it ? it.id : i}`} day={d.day} item={it} />
+                        ))}
+                    {d.selam || badgeDays[d.day]?.length ? (
+                      <View style={styles.card}>
+                        {d.selam ? <Text style={styles.line}>{tx.selamGot}</Text> : null}
+                        {d.selam && d.day === today && (selamPending.length > 0 || selamDone) ? (
+                          selamDone ? (
+                            <Text style={styles.done}>{tx.selamSent}</Text>
+                          ) : (
+                            <Pressable
+                              onPress={selamBack}
+                              disabled={selamBusy}
+                              style={({ pressed }) => [styles.chip, styles.selamBtn, pressed && { opacity: 0.8 }]}
+                              accessibilityRole="button"
+                            >
+                              {selamBusy ? <ActivityIndicator size="small" color={NAVY} /> : <Text style={styles.chipText}>{tx.selamBack}</Text>}
+                            </Pressable>
+                          )
+                        ) : null}
+                        {(badgeDays[d.day] ?? []).map((id) => (
+                          <Pressable key={id} onPress={showBadges ? () => setBadgesOpen(true) : undefined} accessibilityRole="button">
+                            <Text style={[styles.line, d.selam && { marginTop: 4 }]}>{tx.newBadge(badgeName(id, lang))}</Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                ))}
+                {folded ? (
+                  <Pressable onPress={() => setUnfolded(true)} style={styles.fold} accessibilityRole="button">
+                    <Text style={styles.foldText}>{tx.fold}</Text>
+                    <Text style={styles.foldText}>›</Text>
+                  </Pressable>
+                ) : more ? (
+                  <Pressable onPress={loadOlder} style={styles.olderBtn} accessibilityRole="button">
+                    {loadingMore ? <ActivityIndicator color={BRAND} /> : <Text style={styles.olderText}>{tx.older}</Text>}
+                  </Pressable>
+                ) : null}
+              </>
+            )}
+
+            {nMode && !nAsking ? (
+              <Pressable onPress={() => setNAsking(true)} style={styles.nRow} accessibilityRole="button">
+                <Text style={styles.nRowText}>{tx.nRow(tx.nNames[nMode] ?? '')}</Text>
+                <Text style={styles.nRowLink}>{tx.nChange}</Text>
+              </Pressable>
+            ) : null}
+
+            {/* İlk günden beri: en altta, küçük */}
+            <View style={styles.sum}>
+              <View style={styles.sumHead}>
+                <Text style={styles.sumKicker}>{tx.since}</Text>
+                <Text style={styles.sumDays}>{tx.days(daysHere)}</Text>
+              </View>
+              {boxes.length ? (
+                <View style={styles.boxes}>
+                  {boxes.map((b) => (
+                    <Pressable
+                      key={b.label}
+                      onPress={b.onPress}
+                      disabled={!b.onPress}
+                      style={({ pressed }) => [styles.box, pressed && b.onPress ? { opacity: 0.8 } : null]}
+                      accessibilityRole={b.onPress ? 'button' : undefined}
+                    >
+                      <Text style={styles.boxN}>{b.n.toLocaleString((lang as string) === 'tr' ? 'tr-TR' : 'en-US')}</Text>
+                      <Text style={styles.boxL} numberOfLines={1}>
+                        {b.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : showBadges ? (
+                <Pressable onPress={() => setBadgesOpen(true)} style={[styles.box, { marginTop: 10 }]} accessibilityRole="button">
+                  <Text style={styles.boxL}>🏅 {tx.badges} ›</Text>
                 </Pressable>
-              ))}
+              ) : null}
             </View>
-          ) : showBadges ? (
-            <Pressable onPress={() => setBadgesOpen(true)} style={[styles.box, { marginTop: 10 }]} accessibilityRole="button">
-              <Text style={styles.boxL}>🏅 {tx.badges} ›</Text>
-            </Pressable>
-          ) : null}
-        </View>
+          </>
+        )}
       </ScrollView>
+      {/* 1.6.4u: sohbet Mesajlar'ın içinde açılır */}
+      <FriendChatHost
+        key={chatFriend?.id ?? 'none'}
+        lang={lang}
+        friend={chatFriend}
+        suggestKey={chatSuggest}
+        topInset={topInset}
+        bottomInset={bottomInset}
+        myActivityId={myActivityId}
+        activityInfo={activityInfo ?? (() => null)}
+        onClose={() => {
+          setChatFriend(null);
+          setChatSuggest(null);
+          loadThreads();
+        }}
+        onPickActivity={(id) => {
+          setChatFriend(null);
+          onPickActivity?.(id);
+        }}
+        onGoNow={onOpenNow}
+        onGone={() => {
+          setChatFriend(null);
+          loadThreads();
+        }}
+      />
       <FriendProfileSheet
         visible={profileFor !== null || groupProfile !== null}
         lang={lang}
@@ -1358,6 +1681,50 @@ const styles = StyleSheet.create({
   incMsg: { fontFamily: F.medium, fontSize: 15, lineHeight: 21, color: NAVY, marginTop: 4 },
   incTitle: { fontFamily: F.bold, fontSize: 14.5, color: NAVY, marginTop: 10 },
   incNote: { fontFamily: F.medium, fontSize: 11.5, color: '#9AA0B4', marginTop: 8, lineHeight: 16 },
+  headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  seg: { flexDirection: 'row', backgroundColor: '#E8EAF2', borderRadius: 12, padding: 3, marginTop: 12, marginBottom: 6 },
+  segBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9, borderRadius: 10 },
+  segOn: { backgroundColor: '#ffffff', shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
+  segText: { fontFamily: F.bold, fontSize: 14, color: '#7A7F94' },
+  segTextOn: { color: NAVY },
+  segCnt: { minWidth: 20, height: 20, borderRadius: 10, backgroundColor: '#E5484D', paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
+  segCntText: { fontFamily: F.bold, fontSize: 11, color: '#ffffff' },
+  cvRow: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#ffffff', borderRadius: 16, padding: 12, marginBottom: 8 },
+  // 1.6.5o
+  grpHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, marginBottom: 2, paddingHorizontal: 2 },
+  grpTitle: { flexShrink: 1, fontFamily: 'DMSans_700Bold', fontSize: 14, color: NAVY },
+  reqRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#FFF4E8', borderWidth: 1.5, borderColor: '#F8C99B', borderRadius: 16, paddingVertical: 11, paddingHorizontal: 12, marginBottom: 8 },
+  reqAvs: { flexDirection: 'row' },
+  reqAv: { width: 26, height: 26, borderRadius: 13, backgroundColor: '#F8C99B', borderWidth: 2, borderColor: '#FFF4E8', alignItems: 'center', justifyContent: 'center' },
+  reqText: { flex: 1, fontFamily: 'DMSans_700Bold', fontSize: 14, color: '#9A4A12' },
+  reqGo: { fontFamily: 'DMSans_700Bold', fontSize: 20, color: '#9A4A12' },
+  reqFold: { fontFamily: 'DMSans_700Bold', fontSize: 12.5, color: '#9A4A12' },
+  gameRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#7C3AED', borderRadius: 16, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, marginBottom: 8 },
+  gameRowText: { flex: 1, fontFamily: 'DMSans_700Bold', fontSize: 14, color: '#ffffff' },
+  gameRowBtn: { backgroundColor: '#ffffff', borderRadius: 10, paddingVertical: 6, paddingHorizontal: 10 },
+  gameRowBtnText: { fontFamily: 'DMSans_700Bold', fontSize: 12.5, color: '#7C3AED' },
+  gameBanner: { backgroundColor: '#7C3AED', borderRadius: 20, padding: 14, marginTop: 8, marginBottom: 6 },
+  gameBannerTitle: { fontFamily: 'DMSans_700Bold', fontSize: 16, color: '#ffffff' },
+  gameBannerSub: { fontFamily: 'DMSans_500Medium', fontSize: 12.5, lineHeight: 17, color: 'rgba(255,255,255,0.9)', marginTop: 4 },
+  gameBannerBtn: { backgroundColor: '#ffffff', borderRadius: 12, paddingVertical: 9, alignItems: 'center', marginTop: 10 },
+  gameBannerBtnText: { fontFamily: 'DMSans_700Bold', fontSize: 13.5, color: '#7C3AED' },
+  cvRowBox: { marginBottom: 6, paddingVertical: 10 },
+  boxRow: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#EEF0FF', borderRadius: 16, padding: 12, marginBottom: 8, borderWidth: 1, borderColor: '#D9DCFA' },
+  boxIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
+  boxSub: { fontFamily: 'DMSans_500Medium', fontSize: 12.5, color: '#5B5FC7', marginTop: 2 },
+  boxChevron: { fontSize: 16, color: '#5B5FC7', paddingHorizontal: 4 },
+  boxList: { marginLeft: 12, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: '#D9DCFA', marginBottom: 8 },
+  boxNote: { fontFamily: 'DMSans_500Medium', fontSize: 12, lineHeight: 17, color: '#7A7F94', marginBottom: 8 },
+  cvAv: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#E8ECF6', alignItems: 'center', justifyContent: 'center' },
+  cvAvText: { fontFamily: F.bold, fontSize: 16, color: NAVY },
+  cvTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  cvName: { fontFamily: F.bold, fontSize: 15, color: NAVY, flexShrink: 1 },
+  cvOfficial: { fontFamily: F.bold, fontSize: 11.5, color: BRAND },
+  cvTime: { fontFamily: F.medium, fontSize: 11.5, color: '#9AA0B4' },
+  cvAct: { fontFamily: F.bold, fontSize: 12, color: GREEN, marginTop: 1 },
+  cvBottom: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 },
+  cvLine: { flex: 1, fontFamily: F.medium, fontSize: 13.5, color: '#5D6478' },
+  cvLineNew: { fontFamily: F.bold, color: NAVY },
   fmCard: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#ffffff', borderRadius: 20, borderWidth: 1.5, borderColor: PINK, padding: 12, marginTop: 14 },
   fmIcon: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#FDE8EF', alignItems: 'center', justifyContent: 'center' },
   fmTitle: { fontFamily: F.bold, fontSize: 14.5, color: NAVY },

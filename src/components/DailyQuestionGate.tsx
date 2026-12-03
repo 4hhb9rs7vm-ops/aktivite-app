@@ -59,7 +59,8 @@ import {
   submitAnswer,
 } from '@/lib/dailyQuestion';
 import { DailyResultReveal } from '@/components/DailyResultReveal';
-import { scheduleResultNotification } from '@/lib/notifications';
+import { hasNotificationPermission, scheduleResultNotification } from '@/lib/notifications';
+import { getNotifAb } from '@/lib/notifAb';
 import { acceptNotifAsk, canAskNotif, noteNotifAsk, noteNotifDeclined } from '@/lib/notifAsk';
 import { registerPushToken } from '@/lib/ask';
 import { track } from '@/lib/analytics';
@@ -190,6 +191,7 @@ export function DailyQuestionGate() {
   const [personalDay, setPersonalDay] = useState(0);
 
   const checking = useRef(false);
+  const afterAsk = useRef<PendingReveal | null>(null); // 1.6.6l: B grubunda izin adımından sonra açılacak sonuç
   const answeredNow = useRef(false); // bu kartta cevap verildi mi (kapanınca rozet kontrolü için)
   const visibleRef = useRef(false);
   const backdrop = useRef(new Animated.Value(0)).current; // arka plan karartması
@@ -455,7 +457,31 @@ export function DailyQuestionGate() {
       showDone();
       return;
     }
-    openReveal({ question, myKey, result: live.result, isYesterday: false, mode: live.enough ? 'live' : 'early' });
+    const data: PendingReveal = { question, myKey, result: live.result, isYesterday: false, mode: live.enough ? 'live' : 'early' };
+    // 1.6.6l: bildirim A/B, B grubu: 1.5.9'daki gibi sonuçtan önce tam sayfa "Sonuç 21:00'de, haber verelim mi?" adımı
+    if (answeredNow.current && !late) {
+      const ab = await getNotifAb().catch(() => 'X');
+      if (ab === 'B' && !(await hasNotificationPermission().catch(() => true)) && (await canAskNotif().catch(() => false))) {
+        afterAsk.current = data;
+        setPicked(myKey);
+        setAskNotif('ask');
+        noteNotifAsk().catch(() => {});
+        track('notif_ask_shown', { source: 'gate', ab });
+        setPhase('done');
+        doneAnim.setValue(0);
+        Animated.spring(doneAnim, { toValue: 1, useNativeDriver: true, speed: 14, bounciness: 8 }).start();
+        return;
+      }
+    }
+    openReveal(data);
+  }
+
+  // 1.6.6l: izin adımı cevaplandı, bekleyen sonuç ekranını aç
+  function revealAfterAsk(delay: number) {
+    const d = afterAsk.current;
+    if (!d) return;
+    afterAsk.current = null;
+    setTimeout(() => openReveal(d), delay);
   }
 
   function showDone() {
@@ -497,22 +523,24 @@ export function DailyQuestionGate() {
   async function onNotifYes() {
     Haptics.selectionAsync().catch(() => {});
     const r = await acceptNotifAsk();
-    track('notif_ask_answer', { answer: r });
+    track('notif_ask_answer', { answer: r, source: 'gate', ab: afterAsk.current ? 'B' : undefined });
     if (r === 'granted') {
       setAskNotif('ok');
       registerPushToken(true).catch(() => {});
       if (question) {
-        const o = question.options.find((x) => x.key === answer);
+        const o = question.options.find((x) => x.key === (afterAsk.current?.myKey ?? answer));
         scheduleResultNotification(question.day_date, o ? clubName(o, lang) : null);
       }
     } else setAskNotif('no');
+    revealAfterAsk(r === 'granted' ? 900 : 200);
   }
 
   function onNotifNo() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    track('notif_ask_answer', { answer: 'later' });
+    track('notif_ask_answer', { answer: 'later', source: 'gate', ab: afterAsk.current ? 'B' : undefined });
     noteNotifDeclined().catch(() => {});
     setAskNotif('no');
+    revealAfterAsk(150);
   }
 
   async function onSkip() {

@@ -128,6 +128,7 @@ const KIND_TR: Record<string, string> = {
   share: 'İlk paylaşım',
   invite: 'Arkadaşın katıldı',
   profile: 'Yaşını ekledin',
+  game: 'Oyun kazandın',
 };
 const KIND_EN: Record<string, string> = {
   question: 'Question of the Day',
@@ -139,6 +140,7 @@ const KIND_EN: Record<string, string> = {
   share: 'First share',
   invite: 'A friend joined',
   profile: 'Added your age',
+  game: 'Won a game',
 };
 const KIND_ICON: Record<string, { e: string; bg: string }> = {
   question: { e: '💬', bg: '#F1F0FD' },
@@ -151,6 +153,7 @@ const KIND_ICON: Record<string, { e: string; bg: string }> = {
   share: { e: '📣', bg: '#FDEEE2' },
   invite: { e: '🤝', bg: '#E8EBFE' },
   profile: { e: '🎂', bg: '#FDEEE2' },
+  game: { e: '🎮', bg: '#E8EBFE' },
 };
 
 function itemTitle(it: PointsItem, lang: Lang): string {
@@ -179,6 +182,10 @@ function itemSub(it: PointsItem, lang: Lang): string | null {
   if (it.kind === 'badge') return T ? 'Rozet puanı' : 'Badge points';
   if (it.kind === 'welcome') return T ? 'Hoş geldin hediyesi' : 'Welcome gift';
   if (it.kind === 'share' || it.kind === 'profile') return T ? 'Bir kereye özel' : 'One time only';
+  if (it.kind === 'game') {
+    const g = it.infoEn === 'rps' ? (T ? 'Taş Kağıt Makas' : 'Rock Paper Scissors') : it.infoEn === 'xox' ? 'XOX' : T ? 'Sayı Tut' : 'Guess the Number';
+    return it.info ? `${g} · ${it.info}` : g;
+  }
   if (it.kind === 'invite') return it.info ? (T ? `${it.info} bağlantınla geldi` : `${it.info} came through your link`) : T ? 'Davet puanı' : 'Invite points';
   return null;
 }

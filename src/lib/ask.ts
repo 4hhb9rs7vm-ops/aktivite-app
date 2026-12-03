@@ -157,7 +157,7 @@ export async function setAllowAsks(on: boolean): Promise<boolean> {
 // 1.5.1: davet bildirimleri ("davetine katıldı", "isteğini onayladı") → Arkadaşlar sekmesi.
 // 1.5.2: Kampüs Ligi Pazartesi bildirimi → Ben sekmesi (okulun lig kartı).
 // 1.6.0b: Mesaj kutusu bildirimi → Mesajlar sekmesi
-export type AskTab = 'now' | 'friends' | 'me' | 'inbox';
+export type AskTab = 'now' | 'friends' | 'me' | 'inbox' | 'polls' | 'oknok'; // 1.6.5a: polls (OK mu NOK mu eşleşme bildirimi)
 let pendingTab: AskTab | null = null;
 const tabListeners = new Set<(t: AskTab) => void>();
 
@@ -182,6 +182,10 @@ export function onOpenTab(cb: (t: AskTab) => void): () => void {
 export function tabForNotification(type: string | undefined): AskTab | null {
   if (type === 'ask') return 'now';
   if (type === 'wake') return 'now'; // 1.6.4r: uyanış bildirimi ana sekmeyi açar
+  if (type === 'evening') return 'now'; // 1.6.4z: arkadaşı olmayan yeni kullanıcıya akşam bildirimi
+  if (type === 'firstfriend') return 'now'; // 1.6.5g: aynı anı seçen biri arkadaş olmak istiyor (ana sayfada kart)
+  if (type === 'nudge') return 'now'; // 1.6.5c: arkadaşın "ne yapıyorsun" diye sordu
+  if (type === 'oknok') return 'oknok'; // 1.6.5a: "5/5 aynı düşünen biri arkadaş olmak istiyor"
   if (type === 'ask_answer') return 'friends';
   if (type === 'invite_joined' || type === 'invite_accepted') return 'friends';
   if (type === 'campus_league') return 'me';

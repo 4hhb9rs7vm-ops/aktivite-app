@@ -91,6 +91,8 @@ export async function notifAskedRecently(): Promise<boolean> {
 
 // Ana ekrandaki büyük izin ekranı şimdi gösterilebilir mi?
 export async function canAskNotifHome(): Promise<boolean> {
+  // 1.6.5g: ana ekrandaki büyük izin ekranı kapatıldı (%6 evet). İzin bağlamlı anlarda istenir.
+  if (Date.now() > 0) return false;
   if (Platform.OS === 'web' || !getNotifications()) return false;
   try {
     if (await hasNotificationPermission()) {
@@ -172,6 +174,12 @@ export async function canAskNotifContext(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// 1.6.6k: son 20 saatte bağlamlı bir kartta "Şimdi değil" dendi mi? (B grubunda Günün Sorusu aynı gün tekrar sormasın)
+export async function ctxDeclinedRecently(): Promise<boolean> {
+  const c = await readCtx();
+  return !!c.last && Date.now() - c.last < SHOW_GAP_MS;
 }
 
 export async function noteNotifContextDeclined(): Promise<void> {

@@ -1,7 +1,7 @@
 // "Ben" sekmesi: bir profil sayfası değil, kişinin kendi ayarları. Kimse başkasının "Ben" sayfasını göremez.
 // 1.2: Görünen ad, meslek ve üniversite sadece telefonda tutulur; sunucuya hiçbir şey gitmez.
 // 1.5.1: "Şu An'ı arkadaşlarına öner" kartı (uygulamayı paylaş).
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -38,10 +38,13 @@ import {
   type Segment,
   STUDENT,
 } from '@/lib/me';
-import { TERMS_URLS } from '@/lib/friends';
+import { getMyFriendProfile, TERMS_URLS } from '@/lib/friends';
 import { searchUniversities, UNIVERSITY_OTHER } from '@/lib/universities';
 import { CampusLeagueCard, CampusSchoolPicker } from '@/components/CampusLeague';
 import { track } from '@/lib/analytics';
+import { loadAvatars, useAvatar } from '@/lib/avatar';
+import { AvatarArt } from '@/components/AvatarArt';
+import { AvatarBuilder } from '@/components/AvatarBuilder';
 
 // Uygulamayı paylaş: telefona göre doğru mağazayı açan indirme sayfası
 const SHARE_URL = 'https://4hhb9rs7vm-ops.github.io/aktivite-app/indir/';
@@ -252,9 +255,28 @@ export function MeTab({
 }) {
   const t = T[lang];
   const [picker, setPicker] = useState<PickerId | null>(null);
+  // 1.6.4y: görünen ad sunucudakiyle eşitlenir (telefondaki eski ad kalmasın; ör. ekip hesabı)
+  useEffect(() => {
+    let alive = true;
+    getMyFriendProfile()
+      .then((p) => {
+        if (!alive || !p?.name) return;
+        if (p.name !== me.displayName) onMeChange({ ...me, displayName: p.name });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // 1.5.3: Üniversite seçimi Kampüs Ligi'nin tam ekran seçicisiyle (onay kutusu dahil)
   const [schoolOpen, setSchoolOpen] = useState(false);
   const [nameOpen, setNameOpen] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const myAv = useAvatar('me');
+  useEffect(() => {
+    loadAvatars(true); // 1.6.6b: Ben açılınca avatarı tazele
+  }, []);
   const [resetOpen, setResetOpen] = useState(false);
 
   const isStudent = me.occupation === STUDENT;
@@ -445,13 +467,27 @@ export function MeTab({
           accessibilityRole="button"
           accessibilityLabel={t.editName}
         >
-          <View style={styles.avatar}>
-            {name ? (
-              <Text style={styles.avatarText}>{nameInitial(name)}</Text>
+          {/* 1.6.6a: avatara dokun → Avatar oluşturucu */}
+          <Pressable
+            onPress={() => {
+              tap();
+              setAvatarOpen(true);
+            }}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={lang === 'en' ? 'Edit avatar' : 'Avatarını düzenle'}
+          >
+            {myAv ? (
+              <AvatarArt cfg={myAv} size={52} />
             ) : (
-              <Ionicons name="person" size={24} color={ACCENT} />
+              <View style={styles.avatar}>
+                {name ? <Text style={styles.avatarText}>{nameInitial(name)}</Text> : <Ionicons name="person" size={24} color={ACCENT} />}
+              </View>
             )}
-          </View>
+            <View style={styles.avEdit}>
+              <Text style={{ fontSize: 10 }}>{myAv ? '✏️' : '✨'}</Text>
+            </View>
+          </Pressable>
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={[styles.name, !name && styles.namePlaceholder]} numberOfLines={1}>
               {name || t.namePlaceholder}
@@ -665,6 +701,15 @@ export function MeTab({
           tap();
           onMeChange({ ...me, displayName: v });
           setNameOpen(false);
+        }}
+      />
+      <AvatarBuilder
+        visible={avatarOpen}
+        lang={lang}
+        source="me"
+        onClose={() => {
+          setAvatarOpen(false);
+          loadAvatars(true);
         }}
       />
     </View>
@@ -956,6 +1001,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   avatarText: { fontFamily: F.bold, fontSize: 23, color: ACCENT },
+  avEdit: { position: 'absolute', right: -4, bottom: -4, width: 22, height: 22, borderRadius: 11, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#EEEFF2' },
   name: { fontFamily: F.bold, fontSize: 18, color: INK },
   namePlaceholder: { color: ACCENT },
   nameHint: { fontFamily: F.regular, fontSize: 13, lineHeight: 17, color: SOFT },

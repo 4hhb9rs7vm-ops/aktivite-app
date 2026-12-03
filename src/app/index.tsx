@@ -122,7 +122,7 @@ import {
   STUDENT,
   type Segment,
 } from '@/lib/me';
-import { ResultExtraCard } from '@/components/SubCards';
+import { ResultExtraCard, SLEEP_UNTIL_KEY } from '@/components/SubCards';
 import * as Clipboard from 'expo-clipboard';
 import { createInvite, getMyInvites, inviteUrl, momentMessage } from '@/lib/invite';
 import { InviteAskHost } from '@/components/InviteAsk';
@@ -135,6 +135,8 @@ import { claimShareBonus, pointsChanged, shareBonusClaimed, SHARE_POINTS } from 
 import { UNIVERSITY_OTHER } from '@/lib/universities';
 import { TAB_BAR_HEIGHT, TabBar, TabId } from '@/components/TabBar';
 import { MeTab } from '@/components/MeTab';
+import { ProfileButton } from '@/components/ProfileButton';
+import { OpenInviteCard } from '@/components/OpenInviteCard';
 import { ActivityInfo, FriendsTab } from '@/components/FriendsTab';
 import { PollsTab } from '@/components/PollsTab';
 import { istanbulToday, pollsVisible } from '@/lib/dailyQuestion';
@@ -150,9 +152,16 @@ import { type Catalog, isSensitiveActivity, loadCachedCatalog, refreshCatalog } 
 import { applySubs } from '@/lib/subs';
 import { checkBadges } from '@/lib/badges';
 import { fetchLatestSelamSummary, onSelamChanged, SelamSummary } from '@/lib/selam';
-import { answerAsks, onOpenTab, registerPushToken } from '@/lib/ask';
+import { answerAsks, onOpenTab, openTabFromNotification, registerPushToken } from '@/lib/ask';
+import { openChatFromNotification, takeReturnChat } from '@/lib/friendMsgs';
 import { acceptNotifAsk, canAskNotifHome, noteNotifHomeDeclined } from '@/lib/notifAsk';
 import { NotifSheet } from '@/components/NotifSheet';
+import { OkNokTab } from '@/components/OkNokTab';
+import { FirstFriendCard } from '@/components/FirstFriendCard';
+import { NotifPickCard } from '@/components/NotifPickCard';
+import { OPEN_TOAST_KEY, RandomFindCard, RandomToast } from '@/components/RandomGame';
+import { InviteJoinStep } from '@/components/InviteJoinStep';
+import { MissedCard } from '@/components/MissedCard';
 import { onResultSeen, type SeenKind } from '@/lib/overlay';
 import { isOverlayBusy, setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import {
@@ -2465,6 +2474,7 @@ export default function HomeScreen() {
   const [othersMin, setOthersMin] = useState<number>(OTHERS_MIN);
   const [pendingShare, setPendingShare] = useState(false);
   const [history, setHistory] = useState<MomentEntry[]>([]);
+  const [sleepUntil, setSleepUntil] = useState<number | null>(null); // 1.6.4t: Uyuyorum uyanış saati (telefonda)
   // 1.5.5: yeni aktivitelerdeki "yeni" etiketi, ilk görüldükten sonra 7 gün
   const [newTag, setNewTag] = useState(false);
   // 1.6.0: katalog sürümü (sunucudan aktivite listesi gelince ekran yeniden çizilir)
@@ -2698,6 +2708,14 @@ export default function HomeScreen() {
     }, RATIO_POLL_MS);
     return () => clearInterval(id);
   }, [selected, ratio?.enough]);
+
+  // 1.6.4t: ana ekrana dönünce Uyuyorum uyanış saatini oku
+  useEffect(() => {
+    if (selected) return;
+    AsyncStorage.getItem(SLEEP_UNTIL_KEY)
+      .then((v) => setSleepUntil(v && Number(v) > Date.now() ? Number(v) : null))
+      .catch(() => {});
+  }, [selected, tab]);
 
   // Ana ekrandaki "Şu anki anın" sayacı için dakikayı güncel tut
   useEffect(() => {
@@ -3047,7 +3065,7 @@ export default function HomeScreen() {
     return onOpenTab((target) => {
       if (target === 'friends' && !FRIENDS_TAB_ENABLED) return;
       // Davet linki ya da arkadaş bildirimi: an ekranı açıksa önce ana ekrana dön (an kilidi korunur)
-      if (target === 'friends' || target === 'me' || target === 'inbox') goHome();
+      if (target === 'friends' || target === 'me' || target === 'inbox' || target === 'polls' || target === 'oknok') goHome();
       setTab(target);
     });
   }, []);
@@ -3190,6 +3208,14 @@ export default function HomeScreen() {
     setGuessing(false);
     pushPresence(a.id, fullProfile, consent).then(() => setRefreshKey((k) => k + 1));
     track('activity_pick', { id: a.id, moment: getTodayMoment().isOpen, first_today: firstToday, correction: graceUsed });
+    // 1.6.5o: sohbetteki "Önce anını seç" ile geldiyse, oranı kısa görünce aynı sohbete dön
+    const backTo = takeReturnChat();
+    if (backTo) {
+      setTimeout(() => {
+        openChatFromNotification(backTo);
+        openTabFromNotification('inbox');
+      }, 1800);
+    }
     setPickPoints(firstToday && !graceUsed);
     if (firstToday) pointsChanged();
     setTimeout(() => checkBadges().catch(() => {}), 2500); // Erkenci / Gece kuşu rozetleri
@@ -3920,6 +3946,8 @@ export default function HomeScreen() {
           ) : (
             <FadeScroll bg={bg}>
               {body}
+              {/* 1.6.6k: bildirim izni A/B, B grubu: oran kartının hemen altında küçük izin kartı */}
+              {!picking && (resultShown || noData) && !ratioError ? <NotifPickCard lang={lang} style={{ marginTop: SP.md }} /> : null}
               {/* 1.6.0: tepki kutusu ve alt soru / yaş / özet kartı, oran kartının hemen altında (sıra sunucudan) */}
               {!picking && (resultShown || noData) && !ratioError ? (
                 <OptionalSlot
@@ -3940,6 +3968,16 @@ export default function HomeScreen() {
                   )}
                 />
               ) : null}
+              {/* 1.6.4x: açık davet: bu anda arkadaşlık teklifi gönderen biri varsa */}
+              {!picking && (resultShown || noData) && !ratioError ? (
+                <OpenInviteCard activityId={selected.id} activityName={activityName(selected.id, lang)} lang={lang} style={{ marginTop: SP.md }} />
+              ) : null}
+              {/* 1.6.5g: yeni gelen için ilk arkadaş adayları (ilk 48 saat) */}
+              {!picking && (resultShown || noData) && !ratioError ? (
+                <FirstFriendCard activityId={selected.id} activityName={activityName(selected.id, lang)} lang={lang} style={{ marginTop: SP.md }} />
+              ) : null}
+              {/* 1.6.5w: anda rakip bul: sonuç ekranının en altında, tek satır (alt soruların ve an seçiminin önüne geçmesin) */}
+              {!picking && (resultShown || noData) && !ratioError ? <RandomFindCard compact lang={lang} style={{ marginTop: SP.md }} /> : null}
             </FadeScroll>
           )}
 
@@ -4013,6 +4051,12 @@ export default function HomeScreen() {
             )}
           </View>
         </FadeIn>
+        {/* 1.6.5u: an seçince 2 sn sonra üstte "rakip bekliyor / rakip bul" bilgi kartı (her seçimde bir kez) */}
+        {!picking && (resultShown || noData) && !ratioError ? <RandomToast key={`rt:${lock?.startedAt ?? 0}`} onceKey={`rt:${lock?.startedAt ?? 0}`} lang={lang} /> : null}
+        {/* 1.6.6n: biri rakip bekliyorsa uygulamayı açan herkese (bugün an seçmişse) bir kez teklif */}
+        {!picking ? <RandomToast key="rt:open" onceKey={OPEN_TOAST_KEY} needWaiting delay={3000} lang={lang} /> : null}
+        {/* 1.6.6n: davetle gelen yeni kullanıcı: kod panoda varsa "X seni çağırdı", yoksa "Seni bir arkadaşın mı çağırdı?" */}
+        <InviteJoinStep lang={lang} />
 
         <OthersSheet visible={othersOpen} data={others} lang={lang} onClose={() => setOthersOpen(false)} />
 
@@ -4078,6 +4122,15 @@ export default function HomeScreen() {
   const night = isNight(new Date(now));
   const streak = computeStreak(history);
   const lockVisible = !!lock && lockActive() && !!ACTIVITIES_BY_ID[lock.id];
+  // 1.6.4t: Uyuyorum seçtiysen kart uyanış saatine kadar kalır (yeni an seçince biter)
+  const lastPick = history.length ? history[history.length - 1] : null;
+  const sleepShow =
+    !!sleepUntil && sleepUntil > now && !!ACTIVITIES_BY_ID.sleep && lastPick?.id === 'sleep' && sleepUntil - lastPick.at < 13 * 3600 * 1000;
+  const cardVisible = lockVisible || sleepShow;
+  const cardId = lockVisible ? lock!.id : 'sleep';
+  const wakeHHMM = sleepUntil
+    ? `${String(new Date(sleepUntil).getHours()).padStart(2, '0')}:${String(new Date(sleepUntil).getMinutes()).padStart(2, '0')}`
+    : '';
   const lockLeft = lock ? Math.max(1, Math.ceil((lockMsFor(lock.id) - (Date.now() - lock.startedAt)) / 60000)) : 0;
   const lockAlertSet = !!lock && lockAlertFor === lock.startedAt;
 
@@ -4147,7 +4200,18 @@ export default function HomeScreen() {
             setTimeout(() => selectActivity(a), 200);
           }}
           onOpenFriends={FRIENDS_TAB_ENABLED ? () => switchTab('friends') : undefined}
+          onOpenMe={() => switchTab('me')}
         />
+        {tabBar}
+      </View>
+    );
+  }
+
+  // 1.6.5d: OK mu NOK mu sekmesi (Mesajlar ile Anketler arasında)
+  if (tab === 'oknok') {
+    return (
+      <View style={styles.homeRoot}>
+        <OkNokTab lang={lang} topInset={insets.top} bottomSpace={tabBottomSpace} />
         {tabBar}
       </View>
     );
@@ -4156,7 +4220,7 @@ export default function HomeScreen() {
   if (tab === 'polls' && pollsVisible(lang)) {
     return (
       <View style={styles.homeRoot}>
-        <PollsTab lang={lang} topInset={insets.top} bottomSpace={tabBottomSpace} />
+        <PollsTab lang={lang} topInset={insets.top} bottomSpace={tabBottomSpace} onOpenMe={() => switchTab('me')} />
         {/* 1.5.4 (26): yeni kullanıcıya Anketler'e ilk girişte hoş geldin puanı */}
         <WelcomePointsHost lang={lang} streak={computeStreak(history)} />
         {tabBar}
@@ -4183,6 +4247,8 @@ export default function HomeScreen() {
             setTab('now');
             setTimeout(() => selectActivity(a), 200);
           }}
+          onOpenMe={() => switchTab('me')}
+          onGoNow={() => switchTab('now')}
         />
         {tabBar}
       </View>
@@ -4235,6 +4301,10 @@ export default function HomeScreen() {
               >
                 <Ionicons name="share-outline" size={16} color="#ffffff" />
               </Pressable>
+              {/* 1.6.4u: Ben sağ üstte */}
+              <View style={{ marginLeft: 8, zIndex: 2 }}>
+                <ProfileButton lang={lang} light onPress={() => switchTab('me')} />
+              </View>
             </View>
             {night ? (
               <Text style={styles.heroTitle}>
@@ -4312,6 +4382,9 @@ export default function HomeScreen() {
           <View style={styles.homeBody}>
             {/* 1.5.9: son girişten beri yeni selam geldiyse tek satırlık şerit */}
             {/* 1.6.4l: ilk gün bağlantı kartı (arkadaşı yokken, karşılık bulan son konuşmadan arkadaşlık teklifi) */}
+            {/* 1.6.5g: bildirim izni yoksa "sen yokken" kartı; sana "arkadaş olalım" diyen varsa */}
+            {tab === 'now' && !selected && !dashboardOpen ? <MissedCard lang={lang} style={{ marginTop: SP.md }} /> : null}
+            {tab === 'now' && !selected && !dashboardOpen ? <FirstFriendCard activityId={null} lang={lang} style={{ marginTop: SP.md }} /> : null}
             <ConnectCard lang={lang} active={tab === 'now' && !selected && !dashboardOpen} style={{ marginTop: SP.md }} />
             {/* 1.6.0: mağazada daha yeni sürüm varsa (sunucudan) */}
             <UpdateCard lang={lang} catalogVer={catalogVer} style={{ marginTop: SP.md }} />
@@ -4335,30 +4408,45 @@ export default function HomeScreen() {
               }}
               style={{ marginTop: SP.md }}
             />
-            {lockVisible ? (
-              <PressableScale wrapStyle={{ marginTop: SP.lg }} style={hs.lockCard} onPress={() => reopenMoment(lock!)}>
-                <ActivityIcon activity={ACTIVITIES_BY_ID[lock!.id]} size={32} iconSize={17} />
+            {cardVisible ? (
+              <PressableScale
+                wrapStyle={{ marginTop: SP.lg }}
+                style={hs.lockCard}
+                onPress={() => {
+                  if (lock) reopenMoment(lock);
+                }}
+              >
+                <ActivityIcon activity={ACTIVITIES_BY_ID[cardId]} size={32} iconSize={17} />
                 <View style={{ flex: 1 }}>
                   <Text style={hs.lockKicker}>{lang === 'tr' ? 'Şu anki anın' : 'Your current moment'}</Text>
                   <Text style={hs.lockTitle} numberOfLines={1}>
-                    {activityName(lock!.id, lang)}
+                    {activityName(cardId, lang)}
                   </Text>
                 </View>
-                <View style={hs.lockTime}>
-                  <Ionicons name="time-outline" size={13} color={SOFT} />
-                  <Text style={hs.lockTimeText}>{lang === 'tr' ? `${lockLeft} dk` : `${lockLeft} min`}</Text>
-                </View>
-                <Pressable
-                  hitSlop={8}
-                  accessibilityLabel={lang === 'tr' ? 'Anını paylaş' : 'Share your moment'}
-                  style={hs.lockShare}
-                  onPress={() => {
-                    setPendingShare(true);
-                    reopenMoment(lock!);
-                  }}
-                >
-                  <Ionicons name="share-outline" size={17} color={ACTIVITIES_BY_ID[lock!.id].fg} />
-                </Pressable>
+                {cardId === 'sleep' && sleepShow ? (
+                  <View style={hs.lockTime}>
+                    <Ionicons name="sunny-outline" size={13} color={SOFT} />
+                    <Text style={hs.lockTimeText}>{lang === 'tr' ? `uyanış ${wakeHHMM}` : `up at ${wakeHHMM}`}</Text>
+                  </View>
+                ) : (
+                  <View style={hs.lockTime}>
+                    <Ionicons name="time-outline" size={13} color={SOFT} />
+                    <Text style={hs.lockTimeText}>{lang === 'tr' ? `${lockLeft} dk` : `${lockLeft} min`}</Text>
+                  </View>
+                )}
+                {lock ? (
+                  <Pressable
+                    hitSlop={8}
+                    accessibilityLabel={lang === 'tr' ? 'Anını paylaş' : 'Share your moment'}
+                    style={hs.lockShare}
+                    onPress={() => {
+                      setPendingShare(true);
+                      reopenMoment(lock);
+                    }}
+                  >
+                    <Ionicons name="share-outline" size={17} color={ACTIVITIES_BY_ID[cardId].fg} />
+                  </Pressable>
+                ) : null}
               </PressableScale>
             ) : null}
 

@@ -28,6 +28,7 @@ export type Friend = {
   via: string | null; // 1.6.1: selamlaşarak tanıştıysanız o anın aktivitesi
   since: string | null; // arkadaşlığın kurulduğu an
   wakeAt?: string | null; // 1.6.4r: "Uyuyorum" seçtiyse uyanış saati
+  official?: boolean; // 1.6.4x: Şu An Ekibi (resmi hesap)
 };
 
 // 1.6.1: Selamlaştığın kişiyle arkadaşlık. İki taraf da habersiz "evet" derse arkadaş olunur.
@@ -173,6 +174,7 @@ export async function getFriends(): Promise<Friend[]> {
     via: typeof r.via_activity === 'string' ? r.via_activity : null,
     since: typeof r.since === 'string' ? r.since : null,
     wakeAt: typeof r.wake_at === 'string' ? r.wake_at : null,
+    official: r.official === true,
   }));
 }
 
@@ -257,6 +259,11 @@ export async function offerFriendGroup(day: string, activity: string, key: strin
 
 export async function removeFriend(id: string): Promise<void> {
   await rpc('remove_friend', { p_friend: id });
+}
+
+// 1.6.6e: engelle (arkadaşlıktan çıkarır; bir daha ekleyemez, oyuna çağıramaz, rastgele oyunda eşleşmez)
+export async function blockFriend(id: string): Promise<void> {
+  await rpc('block_user', { p_user: id });
 }
 
 export async function reportFriend(id: string, reason: ReportReason): Promise<void> {
@@ -349,5 +356,43 @@ export async function getConnectSuggestion(): Promise<ConnectSuggestion | null> 
     return s.event > 0 && s.activity && s.key ? s : null;
   } catch {
     return null;
+  }
+}
+
+// 1.6.4x: açık davet — bu anda daha önce arkadaşlık teklifi göndermiş biri (kimliği gösterilmez)
+export type OpenInvite = { event: number; activity: string; occ: string | null; age: string | null; at: string };
+
+export async function getOpenInvite(activity: string): Promise<OpenInvite | null> {
+  try {
+    if (!(await ensureSession())) return null;
+    const { data, error } = await supabase.rpc('get_open_invite', { p_activity: activity });
+    if (error || !data || typeof data !== 'object') return null;
+    const r = data as any;
+    const v: OpenInvite = {
+      event: Number(r.event) || 0,
+      activity: String(r.activity ?? ''),
+      occ: typeof r.occ === 'string' ? r.occ : null,
+      age: typeof r.age === 'string' ? r.age : null,
+      at: String(r.at ?? ''),
+    };
+    return v.event > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function answerOpenInvite(
+  event: number,
+  yes: boolean
+): Promise<{ ok: true; name: string | null } | { ok: false; error: string }> {
+  try {
+    if (!(await ensureSession())) return { ok: false, error: 'network' };
+    const { data, error } = await supabase.rpc('answer_open_invite', { p_event: event, p_yes: yes });
+    if (error || !data) return { ok: false, error: 'network' };
+    const r = data as any;
+    if (r.error) return { ok: false, error: String(r.error) };
+    return { ok: true, name: typeof r.name === 'string' ? r.name : null };
+  } catch {
+    return { ok: false, error: 'network' };
   }
 }

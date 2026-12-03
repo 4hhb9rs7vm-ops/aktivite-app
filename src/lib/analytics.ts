@@ -5,6 +5,7 @@
 // Kullanım: track('question_answered', { day: '2026-11-04', option: 'c' })
 import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
+import * as Updates from 'expo-updates';
 import { ensureSession, supabase } from '@/lib/supabase';
 import { loadLang } from '@/lib/i18n';
 
@@ -48,7 +49,46 @@ export type EventName =
   | 'notif_ask_answer'
   | 'points_moment'
   | 'invite_ask_shown'
-  | 'invite_ask_answer';
+  | 'invite_ask_answer'
+  | 'moment_group'
+  | 'oknok_answer'
+  | 'oknok_done'
+  | 'oknok_msg'
+  | 'oknok_match_shown'
+  | 'oknok_match_answer'
+  | 'oknok_open'
+  | 'nudge_open'
+  | 'nudge_send'
+  | 'first_friend_shown'
+  | 'first_friend_answer'
+  | 'game_invite'
+  | 'game_action'
+  | 'chat_gate'
+  | 'rgame_open'
+  | 'rgame_find'
+  | 'rgame_cancel'
+  | 'rgame_rematch'
+  | 'rgame_toast'
+  | 'avatar_open'
+  | 'avatar_save'
+  | 'avatar_nudge'
+  | 'rgame_bot'
+  | 'rgame_block'
+  | 'chat_missing'
+  | 'chat_search'
+  | 'chat_search_send'
+  | 'chat_cat'
+  | 'chat_cat_send'
+  | 'notif_ab'
+  | 'invite_step_shown'
+  | 'invite_step_go'
+  | 'invite_step_skip'
+  | 'chat_picker_close'
+  | 'dq_friends_view'
+  | 'dq_friend_react'
+  | 'moment_match_show'
+  | 'moment_match_act'
+  | 'rgame_emoji';
 
 type Props = Record<string, string | number | boolean | null>;
 
@@ -70,6 +110,20 @@ let queue: Row[] = [];
 let timer: ReturnType<typeof setTimeout> | null = null;
 let flushing = false;
 let langCache: string | null = null;
+
+// 1.6.4s: hangi kod paketiyle açıldığını görmek için (güncelleme iniyor mu, hata verip geri mi dönüyor)
+export const BUNDLE_TAG = '166n';
+function bundleInfo(): Props {
+  try {
+    return {
+      bundle: BUNDLE_TAG,
+      upd: Updates.updateId ? String(Updates.updateId).slice(0, 8) : 'embedded',
+      emg: Updates.isEmergencyLaunch ? 1 : 0,
+    };
+  } catch {
+    return { bundle: BUNDLE_TAG };
+  }
+}
 
 export function track(event: EventName, props: Props = {}) {
   try {
@@ -97,7 +151,17 @@ async function flush() {
     if (!(await ensureSession())) throw new Error('no session');
     const rows = batch.map((r) => ({ ...r, lang: r.lang ?? langCache }));
     const { error } = await supabase.from('app_events').insert(rows);
-    if (error) throw error;
+    if (error) {
+      // 1.6.5c: sunucu bir satırı reddettiyse (ör. bilinmeyen olay) tüm paket takılı kalmasın:
+      // satırları tek tek dene, reddedilenleri at.
+      if (String((error as any).code ?? '') === '42501' && rows.length > 1) {
+        for (const row of rows) {
+          await supabase.from('app_events').insert([row]);
+        }
+        return;
+      }
+      throw error;
+    }
   } catch {
     // Gönderilemedi: bir sonraki denemede tekrar (sınırlı sayıda)
     queue = [...batch, ...queue].slice(-MAX_QUEUE);
@@ -119,7 +183,7 @@ export function startAnalytics() {
       langCache = (l as string) ?? null;
     })
     .catch(() => {});
-  track('app_open', { cold: true });
+  track('app_open', { cold: true, ...bundleInfo() });
   AppState.addEventListener('change', (s) => {
     if (s === 'active') {
       if (backgroundAt && Date.now() - backgroundAt > SESSION_GAP_MS) track('app_open', { cold: false });

@@ -4,6 +4,7 @@
 // 1.6.1: Kalıcı alt sorular (takım, iş alanı, platform) bir kez sorulur; sonra son cevap kendiliğinden gider,
 //        kartın yerine "Tuttuğun takım: Galatasaray · Değiştir" satırı kalır. Değiştir bu an için geçerlidir;
 //        "Bundan sonra da …" bağlantısı kalıcı cevabı da değiştirir.
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -79,6 +80,8 @@ function BarsSheet({
     </Modal>
   );
 }
+
+export const SLEEP_UNTIL_KEY = 'sleep_until_v1';
 
 // 1.6.4r: "Uyuyorum" süre şıklarında uyanış saati de yazar (7 saat → 06:40)
 function withWakeTime(subId: string, key: string, label: string): string {
@@ -287,6 +290,9 @@ export function ResultExtraCard({
       }
       setEditing(false);
     }
+    // 1.6.4t: Uyuyorum süresi: ana sayfadaki "Uyuyorsun · uyanış 08:04" kartı için telefonda sakla
+    const hm = subId === 'sleep' ? /^h(\d{1,2})$/.exec(key) : null;
+    if (hm) AsyncStorage.setItem(SLEEP_UNTIL_KEY, String(Date.now() + Number(hm[1]) * 3600 * 1000)).catch(() => {});
     const s = await answerSub(subId, key);
     if (s) setStats(s);
   }

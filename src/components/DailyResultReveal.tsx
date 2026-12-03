@@ -41,11 +41,13 @@ import {
 } from '@/lib/dailyQuestion';
 import { StoryShareCard, STORY_H, STORY_W } from '@/components/StoryShareCard';
 import { track } from '@/lib/analytics';
+import { DqFriends } from '@/components/DqFriends';
 import { noteResultSeen } from '@/lib/overlay';
 import { activityName } from '@/lib/i18n';
 import { getTier, TierId } from '@/lib/badges';
 import { fetchSelamSummary, SelamSummary } from '@/lib/selam';
-import { acceptNotifAsk, canAskNotif, noteNotifAsk, noteNotifDeclined } from '@/lib/notifAsk';
+import { acceptNotifAsk, canAskNotif, ctxDeclinedRecently, noteNotifAsk, noteNotifDeclined } from '@/lib/notifAsk';
+import { getNotifAb, type NotifAb } from '@/lib/notifAb';
 import { hasNotificationPermission, scheduleResultNotification } from '@/lib/notifications';
 import { registerPushToken } from '@/lib/ask';
 import { getNotifyMode, setNotifyMode } from '@/lib/inbox';
@@ -241,6 +243,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
   const [sharing, setSharing] = useState(false);
   // 1.5.9: canlı sonuçta bildirim izni ('ask': soruluyor · 'ok': izin var · 'no': gösterme)
   const [askNotif, setAskNotif] = useState<'no' | 'ask' | 'ok'>('no');
+  const [ab, setAb] = useState<NotifAb>('X'); // 1.6.6k: bildirim izni A/B
   const [tier, setTier] = useState<TierId | null>(null);
   const [selam, setSelam] = useState<SelamSummary | null>(null);
   // 1.5.4: Tahmin Oyunu sonucu
@@ -298,10 +301,14 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
             setAskNotif('ok');
             return;
           }
+          const g = await getNotifAb().catch(() => 'X' as NotifAb);
+          setAb(g);
+          // 1.6.6k: B grubunda an kartında "Şimdi değil" dendiyse aynı gün burada tekrar sorulmaz
+          if (g === 'B' && (await ctxDeclinedRecently().catch(() => false))) return;
           if (await canAskNotif()) {
             setAskNotif('ask');
             noteNotifAsk().catch(() => {});
-            track('notif_ask_shown', { source: 'live' });
+            track('notif_ask_shown', { source: 'live', ab: g });
           }
         })
         .catch(() => {});
@@ -398,7 +405,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
   async function onNotifYes() {
     Haptics.selectionAsync().catch(() => {});
     const r = await acceptNotifAsk();
-    track('notif_ask_answer', { answer: r });
+    track('notif_ask_answer', { answer: r, source: 'live', ab });
     if (r === 'granted') {
       setAskNotif('ok');
       registerPushToken(true).catch(() => {});
@@ -412,7 +419,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
 
   function onNotifNo() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    track('notif_ask_answer', { answer: 'later' });
+    track('notif_ask_answer', { answer: 'later', source: 'live', ab });
     noteNotifDeclined().catch(() => {});
     setAskNotif('no');
   }
@@ -616,7 +623,46 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                   <Animated.View style={[styles.hintCard, askNotif === 'ask' && styles.lockAskCard, { opacity: listAnim }]}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.hintKicker}>{tx.lockedTitle}</Text>
-                      {askNotif === 'ask' ? (
+                      {askNotif === 'ask' && ab === 'B' ? (
+                        <>
+                          {/* 1.6.6k: B grubu: kişiye özel sebep + bildirim önizlemesi */}
+                          <Text style={styles.lockAskTitle}>
+                            {(lang as string) === 'tr'
+                              ? verdict === 'minority'
+                                ? '🔔 Akşam çoğunluğa geçersen ilk sen öğren'
+                                : verdict === 'majority'
+                                  ? '🔔 Akşam azınlığa düşersen ilk sen öğren'
+                                  : "🔔 Kim kazanacak? 21:00'de ilk sen öğren"
+                              : verdict === 'minority'
+                                ? '🔔 Be the first to know if you end up in the majority'
+                                : verdict === 'majority'
+                                  ? '🔔 Be the first to know if you drop to the minority'
+                                  : '🔔 Who wins? Be the first to know at 9 PM'}
+                          </Text>
+                          <View style={styles.abPv}>
+                            <View style={styles.abPvIcon} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.abPvApp}>{(lang as string) === 'tr' ? 'ŞU AN · 21:00' : 'ŞU AN · 9 PM'}</Text>
+                              <Text style={styles.abPvBody} numberOfLines={2}>
+                                {(lang as string) === 'tr' ? `Sonuç açıklandı! "${myLabel}" diyenler yüzde kaç? 👀` : `Results are in! How many said "${myLabel}"? 👀`}
+                              </Text>
+                            </View>
+                          </View>
+                          <View style={styles.askRow}>
+                            <Pressable onPress={onNotifYes} style={styles.askYes} accessibilityRole="button">
+                              <Text style={styles.askYesText} numberOfLines={1}>
+                                {(lang as string) === 'tr' ? 'Haber ver' : 'Notify me'}
+                              </Text>
+                            </Pressable>
+                            <Pressable onPress={onNotifNo} style={styles.askNo} accessibilityRole="button" hitSlop={8}>
+                              <Text style={styles.askNoText}>{tx.askNo}</Text>
+                            </Pressable>
+                          </View>
+                          <Text style={styles.abSub}>
+                            {(lang as string) === 'tr' ? 'Sadece sonucun ve sana gelenler. 23:00–08:00 sessiz.' : 'Only your result and things sent to you. Quiet 23:00–08:00.'}
+                          </Text>
+                        </>
+                      ) : askNotif === 'ask' ? (
                         <>
                           <Text style={styles.lockAskTitle}>{tx.lockedAsk}</Text>
                           <Text style={styles.hintText}>{tx.lockedAskSub}</Text>
@@ -666,6 +712,13 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                       <Text style={styles.hintKicker}>{groupKicker}</Text>
                       <Text style={styles.hintText}>“{optionLabel(groupOption, lang)}”</Text>
                     </View>
+                  </Animated.View>
+                ) : null}
+
+                {/* 1.6.6f: arkadaşların cevabı (sadece ben cevapladıysam; kimse cevaplamadıysa hiç görünmez) */}
+                {!watcher ? (
+                  <Animated.View style={{ opacity: verdictAnim }}>
+                    <DqFriends question={question} myKey={myKey} lang={lang} />
                   </Animated.View>
                 ) : null}
 
@@ -759,6 +812,11 @@ const styles = StyleSheet.create({
   lockAskCard: { borderColor: AMBER, borderWidth: 1.5 },
   lockAskTitle: { fontFamily: F.bold, fontSize: 18, lineHeight: 24, color: '#ffffff', marginTop: 4 },
   lockAskBtn: { backgroundColor: AMBER, borderRadius: 14, paddingVertical: 11, paddingHorizontal: 10, alignItems: 'center', marginTop: 12 },
+  abPv: { flexDirection: 'row', gap: 8, alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 12, padding: 9, marginTop: 10 },
+  abPvIcon: { width: 22, height: 22, borderRadius: 6, backgroundColor: NAVY },
+  abPvApp: { fontFamily: F.bold, fontSize: 10.5, color: '#6B7280' },
+  abPvBody: { fontFamily: F.medium, fontSize: 13, color: '#16161A', marginTop: 1 },
+  abSub: { fontFamily: F.medium, fontSize: 12, color: 'rgba(255,255,255,0.7)', marginTop: 8 },
   lockAskSkip: { alignSelf: 'center', paddingVertical: 9, paddingHorizontal: 10, marginTop: 2 },
   friendBtn: {
     marginTop: 8,

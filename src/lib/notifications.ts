@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { serverResultPushOn } from '@/lib/flags';
 
 import { loadLang, NOTIF_TEXT } from '@/lib/i18n';
+import { track } from '@/lib/analytics';
 
 // ---- Ayarlar ----
 const CHANNEL_ID = 'gunun-ani';
@@ -17,6 +18,35 @@ const DAYS_AHEAD = 14; // Uygulama her açıldığında önümüzdeki 14 gün pl
 // güncellemeyenler o gün farklı bir saatte bildirim alır; aynı sürümdeki herkes yine aynı anda alır.
 const WINDOW_START_MIN = 11 * 60; // 11:00
 const WINDOW_END_MIN = 13 * 60; // 13:00
+
+// 1.6.4z: A/B denemesi. Kullanıcıların yarısı (B grubu) Günün Anı'nı akşam 18:30-20:30 arası alır.
+// 21:00'deki "Sonuçlar açıklandı" bildirimiyle çakışmasın diye 20:30'da biter. Grup telefonda bir kez
+// rastgele seçilir ve saklanır; her soğuk açılışta 'moment_group' olayıyla kaydedilir (karşılaştırma için).
+const EVE_START_MIN = 18 * 60 + 30; // 18:30
+const EVE_END_MIN = 20 * 60 + 30; // 20:30
+const MOMENT_GROUP_KEY = 'moment_group_v1';
+let momentEvening = false;
+let momentGroupLoaded: Promise<void> | null = null;
+export function loadMomentGroup(): Promise<void> {
+  if (!momentGroupLoaded) {
+    momentGroupLoaded = (async () => {
+      let g: string | null = null;
+      try {
+        g = await AsyncStorage.getItem(MOMENT_GROUP_KEY);
+        if (g !== 'A' && g !== 'B') {
+          g = Math.random() < 0.5 ? 'A' : 'B';
+          await AsyncStorage.setItem(MOMENT_GROUP_KEY, g);
+        }
+      } catch {
+        g = 'A';
+      }
+      momentEvening = g === 'B';
+      track('moment_group', { g });
+    })();
+  }
+  return momentGroupLoaded;
+}
+loadMomentGroup().catch(() => {});
 export const ANSWER_WINDOW_MIN = 30; // Bildirimden sonra cevap penceresi (dakika)
 
 // ---- Bildirim modülü (gerektiğinde yüklenir) ----
@@ -73,9 +103,11 @@ function hashString(s: string): number {
 }
 
 // Verilen günün "Günün Anı" saati (yerel saatle 11:00-13:00 arası, aynı günde herkeste aynı)
+// 1.6.4z: B grubunda akşam 18:30-20:30 arası (aynı grupta herkeste aynı saat)
 export function getMomentForDay(day: Date): Date {
-  const range = WINDOW_END_MIN - WINDOW_START_MIN;
-  const minuteOfDay = WINDOW_START_MIN + (hashString('gunun-ani:' + dateKey(day)) % range);
+  const s = momentEvening ? EVE_START_MIN : WINDOW_START_MIN;
+  const e = momentEvening ? EVE_END_MIN : WINDOW_END_MIN;
+  const minuteOfDay = s + (hashString('gunun-ani:' + dateKey(day)) % (e - s));
   return new Date(
     day.getFullYear(),
     day.getMonth(),
@@ -169,6 +201,7 @@ export async function scheduleDailyMoments(): Promise<void> {
     return;
   }
   if (!(await hasNotificationPermission())) return;
+  await loadMomentGroup().catch(() => {}); // grup yüklenmeden saat hesaplanmasın
   await ensureChannel();
   await cancelDailyMoments();
 

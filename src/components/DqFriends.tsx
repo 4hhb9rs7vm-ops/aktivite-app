@@ -18,6 +18,7 @@ export function DqFriends({ question, myKey, lang }: { question: DailyQuestion; 
   const tr = (lang as string) !== 'en';
   const [rows, setRows] = useState<Row[] | null>(null);
   const [st, setSt] = useState<Record<string, 'busy' | 'ok' | 'err'>>({});
+  const [guesses, setGuesses] = useState<Record<string, string>>({}); // 1.6.9k: 21:00 öncesi tahminlerim
 
   useEffect(() => {
     let alive = true;
@@ -29,6 +30,8 @@ export function DqFriends({ question, myKey, lang }: { question: DailyQuestion; 
         const list = (data as any[]).filter((r) => typeof r?.id === 'string').map((r) => ({ id: r.id, name: String(r.name ?? ''), option: String(r.option ?? '') }));
         setRows(list);
         if (list.length) track('dq_friends_view', { n: list.length });
+        const g = await supabase.rpc('dq_my_guesses', { p_question: question.id });
+        if (alive && g.data && typeof g.data === 'object') setGuesses(g.data as Record<string, string>);
       } catch {}
     })();
     return () => {
@@ -65,6 +68,11 @@ export function DqFriends({ question, myKey, lang }: { question: DailyQuestion; 
               <Text style={s.name} numberOfLines={1}>
                 {r.name}
                 {isSame ? <Text style={s.same}>{tr ? '  🤝 aynı' : '  🤝 same'}</Text> : null}
+                {guesses[r.id] ? (
+                  <Text style={s.same}>
+                    {guesses[r.id] === r.option ? (tr ? '  🔮 tahminin tuttu' : '  🔮 you guessed it') : tr ? '  🔮 tutmadı' : '  🔮 missed'}
+                  </Text>
+                ) : null}
               </Text>
               <Text style={s.ans} numberOfLines={1}>
                 {opt ? `“${optionLabel(opt, lang)}”` : ''}

@@ -18,6 +18,7 @@ import {
   type AskStatus,
   type ReactionStats,
 } from '@/lib/reactions';
+import { askNameIfNeeded } from '@/lib/nameAsk';
 import { NotifNudge } from '@/components/NotifNudge';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
@@ -175,6 +176,7 @@ export function ReactionBox({
     if (busy || sent) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setBusy(r.key);
+    await askNameIfNeeded(activityId, 'react'); // 1.6.7d: adı yoksa önce takma ad
     const res = await sendReaction(activityId, r.key);
     setBusy(null);
     if (res.ok) {

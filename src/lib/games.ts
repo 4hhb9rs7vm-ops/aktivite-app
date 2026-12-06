@@ -8,6 +8,7 @@ export type Game = {
   kind: GameKind;
   status: 'invited' | 'active' | 'done' | 'declined' | 'expired' | 'cancelled';
   mineInvite: boolean;
+  seen: boolean; // 1.6.9d: davet karşı tarafça görüldü (yalnızca davet edene anlamlı)
   myTurn: boolean;
   winner: 'me' | 'them' | null;
   updatedAt: string;
@@ -44,6 +45,7 @@ export async function getGames(friend: string): Promise<GamesState | null> {
             kind: g.kind,
             status: g.status,
             mineInvite: g.mine_invite === true,
+            seen: g.seen === true,
             myTurn: g.my_turn === true,
             winner: g.winner === 'me' || g.winner === 'them' ? g.winner : null,
             updatedAt: String(g.updated_at ?? ''),
@@ -69,6 +71,37 @@ export async function inviteGame(friend: string, kind: GameKind, rematchOf?: num
   } catch {
     return { ok: false, error: 'network' };
   }
+}
+
+// 1.6.9d: davet görüldü (davet edilen tarafta, kart/bildirim açılınca)
+export async function markGameSeen(id: number): Promise<void> {
+  try {
+    await rpc('game_seen', { p_id: id });
+  } catch {}
+}
+
+// 1.6.9d: davet kartını her ekranın üstünde açmak için
+export type GameInviteReq = { id: number; friend: string; kind: string; name: string; src: 'tap' | 'live' };
+type InviteListener = (r: GameInviteReq) => void;
+const inviteListeners = new Set<InviteListener>();
+export function onGameInvite(fn: InviteListener): () => void {
+  inviteListeners.add(fn);
+  return () => {
+    inviteListeners.delete(fn);
+  };
+}
+export function showGameInvite(r: GameInviteReq): void {
+  inviteListeners.forEach((fn) => {
+    try {
+      fn(r);
+    } catch {}
+  });
+}
+// Bildirim verisinden davet çıkar (oyun bilgisi yoksa null)
+export function inviteFromData(d: any, src: 'tap' | 'live'): GameInviteReq | null {
+  const id = Number(d?.game);
+  if (!d || d.type !== 'inbox' || !id || typeof d.friend !== 'string') return null;
+  return { id, friend: d.friend, kind: String(d.kind ?? 'rps'), name: typeof d.name === 'string' ? d.name : '', src };
 }
 
 export async function respondGame(id: number, accept: boolean): Promise<{ ok: true } | { ok: false; error: GameError }> {
@@ -175,6 +208,7 @@ export type RandomGame = Game & {
   bot: boolean; // 1.6.6c: Şu An Bot ile oyun
   rxThem: string | null; // 1.6.6g: rakibin son emoji tepkisi
   rxThemAt: number | null;
+  createdAt: number; // 1.6.6q: rakip gelmezse botla devam süresi için
 };
 export type RandomState = {
   meMoment: boolean;
@@ -193,6 +227,7 @@ function parseGame(g: any): Game {
     kind: g.kind,
     status: g.status,
     mineInvite: g.mine_invite === true,
+    seen: g.seen === true,
     myTurn: g.my_turn === true,
     winner: g.winner === 'me' || g.winner === 'them' ? g.winner : null,
     updatedAt: String(g.updated_at ?? ''),
@@ -223,6 +258,7 @@ export async function getRandomState(): Promise<RandomState | null> {
             bot: g.bot === true,
             rxThem: typeof g.rx_them === 'string' ? g.rx_them : null,
             rxThemAt: g.rx_them_at ? Date.parse(g.rx_them_at) || null : null,
+            createdAt: Date.parse(g.created_at ?? '') || 0,
           }))
         : [],
     };
@@ -275,6 +311,19 @@ export async function randomBot(kind: GameKind): Promise<{ ok: true; id: number 
     return { ok: false, error: rerr(r?.error) };
   } catch {
     return { ok: false, error: 'network' };
+  }
+}
+
+// 1.6.6q: rakip ilk 2,5 dk içinde 60 sn, sonra 90 sn oynamazsa oyun kaldığı yerden Şu An Bot'u ile sürer (kişi seçer)
+export function takeoverWaitSec(g: { createdAt: number }, now: number): number {
+  return now - g.createdAt < 150000 ? 60 : 90;
+}
+export async function botTakeover(id: number): Promise<boolean> {
+  try {
+    const r = await rpc<any>('game_bot_takeover', { p_id: id });
+    return r?.ok === true;
+  } catch {
+    return false;
   }
 }
 

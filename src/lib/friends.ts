@@ -1,5 +1,6 @@
 // Arkadaşlar: sunucu fonksiyonları ve telefondaki küçük kayıtlar.
 // Sunucuda sadece görünen ad, arkadaşlık kayıtları ve 2 dakikalık QR kodları tutulur.
+import { shared } from '@/lib/shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { ensureSession, supabase } from '@/lib/supabase';
@@ -44,9 +45,9 @@ export function friendOccLabel(o: FriendOcc | null, lang: string): string | null
   const x = FRIEND_OCCS.find((f) => f.id === o);
   return x ? (lang === 'tr' ? x.tr : x.en) : null;
 }
-export type MyFriendProfile = { name: string | null; age: string | null; occ: FriendOcc | null; ready: boolean; hidden: boolean };
+export type MyFriendProfile = { name: string | null; age: string | null; occ: FriendOcc | null; ready: boolean; hidden: boolean; nameLeft: number | null; official?: boolean }; // 1.6.7d: nameLeft = kalan ad değiştirme hakkı (toplam 3)
 export type OfferState = 'ask' | 'incoming' | 'waiting' | 'skipped' | 'friends'; // 1.6.2: incoming = karşı taraf evet dedi
-export type ProfileError = 'name_length' | 'name_letters' | 'name_blocked' | 'name_taken' | 'age' | 'occ' | 'adult' | 'network';
+export type ProfileError = 'name_length' | 'name_letters' | 'name_blocked' | 'name_taken' | 'age' | 'occ' | 'adult' | 'name_limit' | 'network';
 export type OfferResult =
   | { ok: true; matched: true; name: string }
   | { ok: true; matched: false }
@@ -115,6 +116,16 @@ export async function setupFriends(name: string, moodShare: boolean): Promise<vo
   await rpc('upsert_friend_profile', { p_name: name });
   await rpc('set_friend_settings', { p_mood_share: moodShare, p_invisible: false });
   await AsyncStorage.setItem(FRIENDS_SETUP_KEY, '1');
+}
+
+// 1.6.7d: kalan ad değiştirme hakkı (ilk seçim sayılmaz; toplam 3). Bağlantı yoksa null
+export async function nameChangesLeft(): Promise<number | null> {
+  try {
+    const n = await rpc<number>('name_changes_left');
+    return typeof n === 'number' ? n : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function updateFriendName(name: string): Promise<void> {
@@ -197,6 +208,8 @@ export async function getMyFriendProfile(): Promise<MyFriendProfile | null> {
       occ: typeof r?.occ === 'string' ? (r.occ as FriendOcc) : null,
       ready: r?.ready === true,
       hidden: r?.hidden === true,
+      nameLeft: typeof r?.name_left === 'number' ? r.name_left : null,
+      official: r?.official === true,
     };
   } catch {
     return null;
@@ -306,7 +319,7 @@ export type IncomingOffer = {
 export async function getIncomingOffers(): Promise<IncomingOffer[] | null> {
   try {
     if (!(await ensureSession())) return null;
-    const { data, error } = await supabase.rpc('get_incoming_offers');
+    const { data, error } = await shared('offers', async () => await supabase.rpc('get_incoming_offers'));
     if (error || !Array.isArray(data)) return null;
     return (data as any[])
       .map((r) => ({

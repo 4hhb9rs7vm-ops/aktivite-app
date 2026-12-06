@@ -69,6 +69,7 @@ import { isFirstDay } from '@/lib/firstRun';
 import { checkBadges } from '@/lib/badges';
 import { claimShareBonus, POINTS_HIT, pointsChanged, submitPrediction } from '@/lib/prediction';
 import { maybeAskReview } from '@/lib/review';
+import { onGateCheck } from '@/lib/firstAb';
 
 // index.tsx'teki açılış ekranı 3,5 sn sürüyor. Kart, ana ekran kısa bir an göründükten sonra gelsin.
 const SHOW_DELAY_MS = 4300;
@@ -389,6 +390,8 @@ export function DailyQuestionGate() {
 
   useEffect(() => {
     const t = setTimeout(check, SHOW_DELAY_MS);
+    // 1.6.9c: B grubunda an seçilip ana ekrana dönülünce
+    const offGate = onGateCheck(() => setTimeout(check, 700));
     // Uygulama arka plandan dönünce (ör. ertesi sabah) tekrar bak
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') setTimeout(check, 800);
@@ -396,6 +399,7 @@ export function DailyQuestionGate() {
     return () => {
       clearTimeout(t);
       sub.remove();
+      offGate();
     };
   }, []);
 

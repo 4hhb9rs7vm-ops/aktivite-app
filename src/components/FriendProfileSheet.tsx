@@ -38,6 +38,7 @@ const TEXT = {
       name_letters: 'Adda yalnızca harf ve emoji olabilir.',
       name_blocked: 'Bu adı kullanamazsın, başka bir ad dene.',
       name_taken: 'Bu ad alınmış, başka bir ad dene.',
+      name_limit: 'Ad değiştirme hakkın bitti (en fazla 3 kez). Önceki adınla devam edebilirsin.',
       age: 'Yaşını seç.',
       occ: 'Ne yaptığını seç.',
       adult: '18 yaşından büyük olduğunu onayla.',
@@ -59,6 +60,7 @@ const TEXT = {
       name_letters: 'Only letters and emoji.',
       name_blocked: 'You can’t use this name, try another.',
       name_taken: 'This name is taken, try another.',
+      name_limit: 'You’ve used all 3 name changes. You can keep your current name.',
       age: 'Pick your age.',
       occ: 'Pick what you do.',
       adult: 'Confirm you’re over 18.',
@@ -77,6 +79,8 @@ export function FriendProfileSheet({ visible, lang, onClose }: Props) {
   const [adult, setAdult] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ProfileError | null>(null);
+  const [orig, setOrig] = useState<string | null>(null); // 1.6.7d: kayıtlı ad
+  const [left, setLeft] = useState<number | null>(null); // kalan ad değiştirme hakkı
 
   useEffect(() => {
     if (!visible) return;
@@ -97,6 +101,8 @@ export function FriendProfileSheet({ visible, lang, onClose }: Props) {
       const seg = segmentOf(me);
       const segOcc: FriendOcc | null = seg === 'worker' || seg === 'both' || seg === 'home' ? seg : null;
       setName((mine?.name ?? me.displayName ?? '').slice(0, 15));
+      setOrig(mine?.name ?? null);
+      setLeft(mine?.nameLeft ?? null);
       setAge(mine?.age ?? (localAge && (FRIEND_AGES as readonly string[]).includes(localAge) ? localAge : null));
       setOcc(mine?.occ && mine.occ !== 'student' ? mine.occ : segOcc);
     })();
@@ -108,6 +114,7 @@ export function FriendProfileSheet({ visible, lang, onClose }: Props) {
   async function save() {
     if (busy) return;
     if (!nameLooksOk(name)) return setErr(/[0-9]/.test(name) ? 'name_letters' : 'name_length');
+    if (orig && left === 0 && name.trim() !== orig) return setErr('name_limit');
     if (!age) return setErr('age');
     if (!occ) return setErr('occ');
     if (!adult) return setErr('adult');
@@ -147,6 +154,17 @@ export function FriendProfileSheet({ visible, lang, onClose }: Props) {
               placeholderTextColor="#9AA0B4"
             />
           </View>
+          {orig && left !== null && name.trim() !== orig ? (
+            <Text style={styles.left}>
+              {(lang as string) === 'tr'
+                ? left > 0
+                  ? `Adını ${left} kez daha değiştirebilirsin.`
+                  : 'Ad değiştirme hakkın bitti.'
+                : left > 0
+                  ? `You can change your name ${left} more time${left === 1 ? '' : 's'}.`
+                  : 'No name changes left.'}
+            </Text>
+          ) : null}
           <Text style={styles.warn}>⚠️ {tx.warn}</Text>
 
           <Text style={styles.label}>{tx.age}</Text>
@@ -213,6 +231,7 @@ const styles = StyleSheet.create({
     marginTop: 7,
     overflow: 'hidden',
   },
+  left: { fontFamily: F.bold, fontSize: 12, color: '#4F46E5', marginTop: 6 },
   label: { fontFamily: F.bold, fontSize: 11.5, letterSpacing: 0.6, color: '#7A7F94', marginTop: 12 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 6 },
   chip: { borderWidth: 1.5, borderColor: '#D9DCE8', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 11, backgroundColor: '#ffffff' },

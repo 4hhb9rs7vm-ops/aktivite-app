@@ -1,4 +1,4 @@
-// 1.6.6k: Bildirim izni A/B denemesi. Yalnızca yeni gelenler (hesabı 6 saatten yeni) ikiye ayrılır; eskiler 'X'.
+// 1.6.6k: Bildirim izni A/B denemesi (1.6.6t: B herkese). Yalnızca yeni gelenler (hesabı 6 saatten yeni) ikiye ayrılır; eskiler 'X'.
 // A: bugünkü akış. B: ilk an seçilince küçük izin kartı + Günün Sorusu kartında kişiye özel metin ve önizleme.
 // Grup telefonda bir kez seçilir ve saklanır; seçildiği an 'notif_ab' olayıyla kaydedilir (karşılaştırma için).
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -23,9 +23,10 @@ export function getNotifAb(): Promise<NotifAb> {
         cached = null; // oturum henüz yok: bir dahaki sefere tekrar bak
         return 'X';
       }
-      const g: NotifAb = Date.now() - created < NEW_MS ? (Math.random() < 0.5 ? 'A' : 'B') : 'X';
+      // 1.6.6t: test bitti, B kazandı (izin %59'a %35, 3 Aralık). Yeni gelenlerin hepsi B; testte A'ya düşenler A'da kalır.
+      const g: NotifAb = Date.now() - created < NEW_MS ? 'B' : 'X';
       await AsyncStorage.setItem(KEY, g);
-      if (g !== 'X') track('notif_ab', { g });
+      if (g !== 'X') track('notif_ab', { g, phase: 'all' });
       return g;
     } catch {
       cached = null;

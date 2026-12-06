@@ -300,6 +300,7 @@ export type Story = {
   answer: [string, string, string]; // [önce, vurgulu, sonra]
   slogan: string | null;
   ctaTeam: [string, string, string]; // [önce, ekip (kalın), sonra]
+  codeLabel: string; // 166o: davet kodu kutusunun başlığı
 };
 
 export function buildStory(opts: {
@@ -357,5 +358,6 @@ export function buildStory(opts: {
     answer,
     slogan,
     ctaTeam,
+    codeLabel: lang === 'tr' ? 'Şu An\'da beni ekle' : 'Add me on Şu An',
   };
 }

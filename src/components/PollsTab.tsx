@@ -51,6 +51,7 @@ import { checkBadges } from '@/lib/badges';
 import { claimShareBonus } from '@/lib/prediction';
 import { maybeAskReview } from '@/lib/review';
 
+import { DqGuess } from '@/components/DqGuess';
 const NAVY = '#0F2A52';
 const AMBER = '#F4B88A'; // 1.5.6: sarı yerine şeftali
 const AMBER_BG = '#FFF3E4';
@@ -404,6 +405,8 @@ export function PollsTab({ lang, topInset, bottomSpace, onOpenMe }: Props) {
                 </Text>
               </View>
             ) : null}
+            {/* 1.6.9k: 21:00'i beklerken arkadaşının cevabını tahmin et */}
+            <DqGuess question={q} lang={lang} />
             {askNotif === 'ask' ? (
               <View style={styles.askBox}>
                 <Text style={styles.askTitle}>

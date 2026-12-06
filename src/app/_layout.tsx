@@ -14,9 +14,13 @@ import { BadgeCelebration } from '@/components/BadgeCelebration';
 import { CampusLeagueHost } from '@/components/CampusLeague';
 import { BonusMomentHost } from '@/components/Prediction';
 import { RandomGameHost } from '@/components/RandomGame';
-import { openRandomGames } from '@/lib/games';
+import { NameAskHost } from '@/components/NameAskSheet';
+import { inviteFromData, openRandomGames, showGameInvite } from '@/lib/games';
+import { GameInviteHost } from '@/components/GameInviteSheet';
+import { SelamAskHost, pokeSelamAsk } from '@/components/SelamAskHost';
 import { openStore } from '@/lib/store';
-import { bootUpdate } from '@/lib/bootUpdate';
+import { bootUpdate, startResumeUpdates } from '@/lib/bootUpdate';
+import { requestClubsSeg } from '@/lib/clubs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // 1.6.5m: en son işlenen bildirimin kimliği (soğuk açılışta eski bildirim tekrar açılmasın)
@@ -51,6 +55,7 @@ export default function RootLayout() {
 
     // Ölçüm: açılışı kaydet, arka plandan dönüşleri izle
     startAnalytics();
+    startResumeUpdates(() => track('resume_update', {})); // 1.6.6z
 
     // Bildirime dokunarak gelenleri say (Günün Anı / 21:00 sonuç / Sor)
     // "Sor" bildirimleri ilgili sekmeyi açar. Aynı bildirim iki kez işlenmesin diye kimliği tutulur.
@@ -79,7 +84,15 @@ export default function RootLayout() {
       // 1.6.4c: arkadaş mesajı bildirimi o sohbeti açar
       // 1.6.5m: sohbet Mesajlar sekmesinde açılır; açık başka sohbet varsa önce kapanır
       const friend = (res?.notification?.request?.content?.data as { friend?: string } | undefined)?.friend;
+      // 1.6.9d: oyun daveti bildirimi: sohbeti beklemeden ortada "Kabul et" kartı
+      const inv = inviteFromData(res?.notification?.request?.content?.data, 'tap');
+      if (inv) {
+        track('ask_tap', { type: 'game_invite' });
+        setTimeout(() => showGameInvite(inv), 600);
+        return;
+      }
       const isChat = type === 'inbox' && typeof friend === 'string' && !!friend;
+      if (type === 'club') requestClubsSeg(); // 1.6.7
       const target = isChat ? 'inbox' : tabForNotification(type);
       const suggest = (res?.notification?.request?.content?.data as { suggest?: string } | undefined)?.suggest;
       if (isChat) openChatFromNotification(friend as string, typeof suggest === 'string' ? suggest : null);
@@ -89,6 +102,13 @@ export default function RootLayout() {
       }
     }
     const notifSub = Notifications?.addNotificationResponseReceivedListener(handleResponse);
+    // 1.6.9d: uygulama açıkken oyun daveti gelirse kart anında açılır
+    const liveSub = Notifications?.addNotificationReceivedListener?.((n: any) => {
+      const inv = inviteFromData(n?.request?.content?.data, 'live');
+      if (inv && AppState.currentState === 'active') showGameInvite(inv);
+      // 1.6.9i: yeni gelenin selamı geldi: kartı hemen göster
+      if (n?.request?.content?.data?.type === 'selam_ask') pokeSelamAsk();
+    });
     // Uygulama kapalıyken bildirime dokunulduysa (soğuk açılış): son 10 dakikadaki bildirimi uygula
     Notifications?.getLastNotificationResponseAsync()
       .then(async (res) => {
@@ -122,6 +142,7 @@ export default function RootLayout() {
       clearTimeout(fallback);
       subscription.remove();
       notifSub?.remove();
+      liveSub?.remove?.();
     };
   }, []);
 
@@ -141,6 +162,12 @@ export default function RootLayout() {
       <BonusMomentHost />
       {/* 1.6.5r: Anda rakip bul (rastgele oyun) */}
       <RandomGameHost />
+      {/* 1.6.7d: karşılık verirken / ilk tepkide takma ad sorusu */}
+      <NameAskHost />
+      {/* 1.6.9d: oyun daveti "Kabul et" kartı */}
+      <GameInviteHost />
+      {/* 1.6.9i: yeni gelenin ilk selamına karşılık kartı */}
+      <SelamAskHost />
     </ThemeProvider>
   );
 }

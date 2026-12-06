@@ -5,7 +5,7 @@
 // Çözüm: yalnızca ilk açılışta, açılış ekranı açıkken en fazla ~5 saniye yeni güncelleme var mı diye bakılır;
 // varsa indirilir ve uygulama yeni kodla yeniden başlar. Sonraki açılışlarda hiç beklenmez.
 // İşaret, denemeden ÖNCE yazılır: bir şey ters giderse uygulama bir daha beklemez (döngüye girmez).
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Updates from 'expo-updates';
 
@@ -48,4 +48,41 @@ export async function bootUpdate(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// 1.6.6z: Arka planda açık kalan uygulama günlerce eski kodda kalıyordu (güncelleme ancak uygulama tamamen
+// kapatılıp açılınca devreye giriyordu). Uygulama 30 dk'dan uzun arka planda kalıp öne gelince yeni güncelleme
+// var mı bakılır; varsa indirilir ve yeni kodla yeniden başlar (kişi henüz bir şeye başlamadan, ~1 sn).
+const RESUME_AFTER_MS = 30 * 60 * 1000;
+let resumeStarted = false;
+export function startResumeUpdates(onReload?: () => void): void {
+  if (resumeStarted || Platform.OS === 'web' || __DEV__ || !Updates.isEnabled) return;
+  resumeStarted = true;
+  let bgAt = 0;
+  let busy = false;
+  AppState.addEventListener('change', (s) => {
+    if (s === 'background') {
+      if (!bgAt) bgAt = Date.now();
+      return;
+    }
+    if (s !== 'active') return;
+    const away = bgAt ? Date.now() - bgAt : 0;
+    bgAt = 0;
+    if (away < RESUME_AFTER_MS || busy) return;
+    busy = true;
+    (async () => {
+      const check = await withTimeout(Updates.checkForUpdateAsync(), 4000);
+      if (!check || !check.isAvailable) return;
+      const fetched = await withTimeout(Updates.fetchUpdateAsync(), 8000);
+      if (!fetched || !fetched.isNew) return;
+      try {
+        onReload?.();
+      } catch {}
+      await Updates.reloadAsync();
+    })()
+      .catch(() => {})
+      .finally(() => {
+        busy = false;
+      });
+  });
 }

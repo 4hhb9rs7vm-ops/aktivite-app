@@ -1,3 +1,4 @@
+import { dropShared } from '@/lib/shared';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -58,6 +59,19 @@ type NotificationsModule = typeof import('expo-notifications');
 const IS_ANDROID_EXPO_GO = Platform.OS === 'android' && Constants.executionEnvironment === 'storeClient';
 export const NOTIFICATIONS_AVAILABLE = Platform.OS !== 'web' && !IS_ANDROID_EXPO_GO;
 
+// 1.6.6u: açık sohbet. O kişiden gelen bildirim banner olarak çıkmaz; sohbet hemen yenilenir.
+let openChatFriend: string | null = null;
+const chatPushListeners = new Set<(friendId: string) => void>();
+export function setOpenChatFriend(id: string | null): void {
+  openChatFriend = id;
+}
+export function onChatPush(cb: (friendId: string) => void): () => void {
+  chatPushListeners.add(cb);
+  return () => {
+    chatPushListeners.delete(cb);
+  };
+}
+
 let cached: NotificationsModule | null = null;
 export function getNotifications(): NotificationsModule | null {
   if (!NOTIFICATIONS_AVAILABLE) return null;
@@ -66,12 +80,26 @@ export function getNotifications(): NotificationsModule | null {
       cached = require('expo-notifications') as NotificationsModule;
       // Uygulama açıkken gelen bildirim de ekranda görünsün
       cached.setNotificationHandler({
-        handleNotification: async () => ({
-          shouldShowBanner: true,
-          shouldShowList: true,
-          shouldPlaySound: true,
-          shouldSetBadge: false,
-        }),
+        handleNotification: async (n) => {
+          const d = (n?.request?.content?.data ?? {}) as Record<string, unknown>;
+          const fid = typeof d.friend === 'string' ? d.friend : null;
+          if (fid) {
+            dropShared('threads'); // 1.6.6z
+            chatPushListeners.forEach((f) => {
+              try {
+                f(fid);
+              } catch {}
+            });
+          }
+          // Şu an açık olan sohbetin mesajı: ekranda zaten görünecek, banner ve ses yok
+          const inOpenChat = !!fid && fid === openChatFriend && d.type === 'inbox';
+          return {
+            shouldShowBanner: !inOpenChat,
+            shouldShowList: !inOpenChat,
+            shouldPlaySound: !inOpenChat,
+            shouldSetBadge: false,
+          };
+        },
       });
     } catch {
       cached = null;

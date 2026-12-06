@@ -1,4 +1,5 @@
 // 1.6.5a: OK mu NOK mu? Günde 5 kart, herkese aynı. Arkadaşlar birbirinin cevabını görür.
+import { dropShared, shared } from '@/lib/shared';
 import { ensureSession, supabase } from '@/lib/supabase';
 
 export type OkNokFriendAnswer = { id: string; name: string; ok: boolean };
@@ -73,7 +74,7 @@ export async function okNokPending(): Promise<boolean> {
 
 export async function getOkNokToday(): Promise<OkNokToday | null> {
   try {
-    return parseToday(await rpc('get_oknok_today'));
+    return parseToday(await shared('oknok', () => rpc('get_oknok_today')));
   } catch {
     return null;
   }
@@ -81,6 +82,7 @@ export async function getOkNokToday(): Promise<OkNokToday | null> {
 
 export async function answerOkNok(card: string, ok: boolean): Promise<OkNokToday | null> {
   try {
+    dropShared('oknok');
     const r = parseToday(await rpc('answer_oknok', { p_card: card, p_ok: ok }));
     listeners.forEach((cb) => {
       try {

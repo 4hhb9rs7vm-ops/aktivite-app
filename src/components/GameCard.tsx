@@ -6,7 +6,7 @@ import * as Haptics from 'expo-haptics';
 
 import type { Lang } from '@/lib/i18n';
 import { track } from '@/lib/analytics';
-import { cancelGame, forfeitGame, GAME_COLORS, GAME_META, inviteGame, levelText, moveGame, respondGame, type Game, type GameError, type GameKind, type GamesState, type RpsPick } from '@/lib/games';
+import { cancelGame, forfeitGame, GAME_COLORS, GAME_META, inviteGame, levelText, markGameSeen, moveGame, respondGame, type Game, type GameError, type GameKind, type GamesState, type RpsPick } from '@/lib/games';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
@@ -120,6 +120,7 @@ export function GameCard({
   lang,
   onChanged,
   random,
+  onClose,
 }: {
   game: Game;
   friendId: string;
@@ -127,6 +128,7 @@ export function GameCard({
   lang: Lang;
   onChanged: () => void;
   random?: boolean; // 1.6.5r: rastgele oyun: rövanş kartın dışında (arkadaşlık akışı)
+  onClose?: () => void; // 1.6.9f: biten oyunu sohbetten kaldır
 }) {
   const tr = (lang as string) === 'tr';
   const [busy, setBusy] = useState(false);
@@ -150,6 +152,10 @@ export function GameCard({
 
   // 1.6.6e: rastgele oyunda 10 dk süre + "Oyundan çık" (her aktif oyunda)
   const timed = !!random && game.status === 'active' && !(game as any).bot;
+  // 1.6.9d: davet edilen kartı sohbette görünce davet edene "gördü" gider
+  useEffect(() => {
+    if (game.status === 'invited' && !game.mineInvite) markGameSeen(game.id).catch(() => {});
+  }, [game.id, game.status, game.mineInvite]);
   const [nowTs, setNowTs] = useState(Date.now());
   useEffect(() => {
     if (!timed) return;
@@ -159,12 +165,21 @@ export function GameCard({
   const deadline = Date.parse(game.updatedAt) + 10 * 60000;
   const minsLeft = Number.isFinite(deadline) ? Math.max(0, Math.ceil((deadline - nowTs) / 60000)) : null;
   const [confirmQuit, setConfirmQuit] = useState(false);
+  // 1.6.8g: rakip henüz hiç hamle yapmadıysa (gelmediyse) çıkmak kaybettirmez, oyun sayılmaz
+  const st: any = game.state ?? {};
+  const noShow =
+    timed &&
+    !game.myTurn &&
+    ((game.kind === 'xox' && String(st.board ?? '').replace(/_/g, '').length <= 1) ||
+      (game.kind === 'rps' && Number(st.round ?? 1) <= 1 && !Number(st.sa ?? 0) && !Number(st.sb ?? 0)));
   const endNote =
     game.status === 'done' && game.state?.end
       ? game.state.end === 'timeout'
         ? game.winner === 'me'
           ? tr ? '⏳ Rakibin 10 dakika içinde oynamadı.' : "⏳ Your opponent didn't move for 10 minutes."
           : tr ? '⏳ 10 dakika hamle yapmadığın için oyun bitti.' : "⏳ You didn't move for 10 minutes."
+        : game.state.end === 'noshow'
+          ? tr ? '👻 Rakip gelmedi, oyun sayılmadı.' : "👻 Opponent didn't show up. The game doesn't count."
         : game.state.end === 'forfeit'
           ? game.winner === 'me'
             ? tr ? `🏳️ ${name} oyundan çıktı.` : `🏳️ ${name} left the game.`
@@ -178,14 +193,16 @@ export function GameCard({
           <Text style={c.timer}>
             {game.myTurn
               ? tr ? `⏳ ${minsLeft} dk içinde oyna, yoksa oyun biter` : `⏳ Move within ${minsLeft} min or you lose`
-              : tr ? `⏳ Rakibin ${minsLeft} dk içinde oynamazsa kazanırsın` : `⏳ If they don't move in ${minsLeft} min, you win`}
+              : noShow
+                ? tr ? `🔔 Rakibine haber verdik · ${minsLeft} dk içinde gelmezse kazanırsın` : `🔔 We notified them · if they don't come in ${minsLeft} min, you win`
+                : tr ? `⏳ Rakibin ${minsLeft} dk içinde oynamazsa kazanırsın` : `⏳ If they don't move in ${minsLeft} min, you win`}
           </Text>
         ) : (
           <View />
         )}
         {confirmQuit ? (
           <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
-            <Text style={c.quitAsk}>{tr ? 'Çıkarsan kaybedersin.' : 'You will lose.'}</Text>
+            <Text style={c.quitAsk}>{noShow ? (tr ? 'Rakip gelmedi, oyun sayılmaz.' : "They didn't come; it won't count.") : tr ? 'Çıkarsan kaybedersin.' : 'You will lose.'}</Text>
             <Pressable onPress={() => run(forfeitGame(game.id), 'forfeit')} disabled={busy} hitSlop={8} accessibilityRole="button">
               <Text style={c.undo}>{tr ? 'Çık' : 'Leave'}</Text>
             </Pressable>
@@ -223,7 +240,15 @@ export function GameCard({
         {head}
         {game.mineInvite ? (
           <>
-            <Text style={c.text}>{tr ? `Davet gönderildi. ${name} kabul edince başlar ⏳` : `Invite sent. Starts when ${name} accepts ⏳`}</Text>
+            <Text style={c.text}>
+              {game.seen
+                ? tr
+                  ? `👀 ${name} davetini gördü, geliyor… Başka ekrana geçebilirsin, kabul edince haber vereceğiz.`
+                  : `👀 ${name} saw your invite… You can leave, we'll tell you when they accept.`
+                : tr
+                  ? `Davet gönderildi 🔔 ${name} kabul edince başlar. Beklemen gerekmez, kabul edince haber vereceğiz.`
+                  : `Invite sent 🔔 Starts when ${name} accepts. No need to wait, we'll let you know.`}
+            </Text>
             {/* 1.6.5r: davet geri al (günlük haktan düşmez, karşı tarafa bildirim gitmez) */}
             <Pressable
               onPress={() =>
@@ -288,6 +313,20 @@ export function GameCard({
             accessibilityRole="button"
           >
             {busy ? <ActivityIndicator color="#ffffff" /> : <Text style={c.btnText}>{tr ? '🔁 Rövanş' : '🔁 Rematch'}</Text>}
+          </Pressable>
+        ) : null}
+        {onClose ? (
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              track('game_action', { act: 'close', kind: game.kind });
+              onClose();
+            }}
+            hitSlop={8}
+            style={({ pressed }) => [c.closeBtn, pressed && { opacity: 0.6 }]}
+            accessibilityRole="button"
+          >
+            <Text style={c.closeText}>{tr ? 'Kapat' : 'Close'}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -612,6 +651,8 @@ const c = StyleSheet.create({
   cellLast: { borderWidth: 2, borderColor: PEACH },
   mark: { fontSize: 30, color: NAVY },
   done: { backgroundColor: '#F2F8F4', borderRadius: 14, padding: 10, marginTop: 10 },
+  closeBtn: { alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 16, marginTop: 4 },
+  closeText: { fontFamily: F.bold, fontSize: 13.5, color: '#6B7280' },
   doneText: { fontFamily: F.bold, fontSize: 15, color: GREEN, textAlign: 'center' },
   secret: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: NAVY, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8, marginTop: 10 },
   secretText: { fontFamily: F.bold, fontSize: 14, color: '#ffffff' },

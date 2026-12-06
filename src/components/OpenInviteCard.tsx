@@ -9,6 +9,7 @@ import * as Haptics from 'expo-haptics';
 import type { Lang } from '@/lib/i18n';
 import { answerOpenInvite, getOpenInvite, type OpenInvite } from '@/lib/friends';
 import { track } from '@/lib/analytics';
+import { resetOpenSeen, setFriendAsk } from '@/lib/firstVisit';
 import { FriendProfileSheet } from '@/components/FriendProfileSheet';
 import { NotifNudge } from '@/components/NotifNudge';
 
@@ -83,6 +84,7 @@ export function OpenInviteCard({
     alive.current = true;
     setInv(null);
     setSt('ask');
+    resetOpenSeen();
     getOpenInvite(activityId).then((v) => {
       if (!alive.current || !v) return;
       setInv(v);
@@ -92,6 +94,12 @@ export function OpenInviteCard({
       alive.current = false;
     };
   }, [activityId]);
+
+  // 1.6.6p: ilk gün oyun teklifi bu kart cevaplanana kadar bekler; açık davet varsa "İlk arkadaşını bul" gizlenir
+  useEffect(() => {
+    setFriendAsk('open', !!inv && st === 'ask' && !profile);
+  }, [inv, st, profile]);
+  useEffect(() => () => setFriendAsk('open', false), []);
 
   async function answer(yes: boolean) {
     if (!inv || busy) return;

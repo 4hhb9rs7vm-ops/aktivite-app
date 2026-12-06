@@ -116,13 +116,21 @@ export function TabBar({
 
   // 1.6.0b: Mesajlar sekmesinde kırmızı rakam: son açılıştan beri gelen mesaj sayısı
   const [inboxCount, setInboxCount] = useState(0);
+  const inboxAt = useRef(0);
+  const inboxRefresh = useRef<() => void>(() => {});
+  // 1.6.6z: sekme değişince en fazla 30 sn'de bir tazele (eskiden her sekme geçişinde 3-4 istek gidiyordu)
+  useEffect(() => {
+    if (Date.now() - inboxAt.current > 30000) inboxRefresh.current();
+  }, [active]);
   useEffect(() => {
     let alive = true;
     const refresh = () => {
+      inboxAt.current = Date.now();
       inboxUnreadCount()
         .then((v) => alive && setInboxCount(v))
         .catch(() => {});
     };
+    inboxRefresh.current = refresh;
     refresh();
     const off = onInboxChanged(refresh);
     const sub = AppState.addEventListener('change', (s) => {
@@ -135,7 +143,7 @@ export function TabBar({
       sub.remove();
       clearInterval(timer);
     };
-  }, [active]);
+  }, []); // 1.6.6z: sekme değişince yeniden istemez (olaylar + 3 dk + uygulama öne gelince)
 
   // Anketler sekmesinde sarı nokta: bugünün sorusu bekliyor ya da sonuç açıklandı
   const [pollsDot, setPollsDot] = useState(false);
@@ -162,7 +170,7 @@ export function TabBar({
       sub.remove();
       clearInterval(timer);
     };
-  }, [showPolls, lang, active]);
+  }, [showPolls, lang]);
 
   // 1.6.5d: OK/NOK sekmesinde turuncu nokta: bugünün kartları çözülmedi
   const [oknokDot, setOknokDot] = useState(false);
@@ -187,7 +195,7 @@ export function TabBar({
       off();
       sub.remove();
     };
-  }, [showPolls, active]);
+  }, [showPolls]);
 
   return (
     <View

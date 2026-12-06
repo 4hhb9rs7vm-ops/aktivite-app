@@ -9,6 +9,7 @@ import * as Haptics from 'expo-haptics';
 
 import type { Lang } from '@/lib/i18n';
 import { track } from '@/lib/analytics';
+import { isFirstDay, onFriendAskChange, openInviteSeen, setFriendAsk } from '@/lib/firstVisit';
 import { answerFirstFriend, getFirstFriends, type FirstFriendCand } from '@/lib/firstFriends';
 import { FriendProfileSheet } from '@/components/FriendProfileSheet';
 import { NotifNudge } from '@/components/NotifNudge';
@@ -41,6 +42,20 @@ export function FirstFriendCard({
   const [msg, setMsg] = useState<string | null>(null);
   const [profileFor, setProfileFor] = useState<string | null>(null);
   const alive = useRef(true);
+  // 1.6.6p: ilk gün sonuç ekranında açık davet (OpenInviteCard) çıktıysa bu kart çıkmaz (aynı iş, tek kart)
+  const [day0, setDay0] = useState(false);
+  const [openHere, setOpenHere] = useState(openInviteSeen());
+  useEffect(() => {
+    isFirstDay().then((v) => alive.current && setDay0(v)).catch(() => {});
+    return onFriendAskChange(() => setOpenHere(openInviteSeen()));
+  }, []);
+  const hiddenByOpen = day0 && !!activityId && openHere;
+  useEffect(() => {
+    const vis = (list ?? []).filter((c) => rows[c.cand] !== 'skip');
+    const yes = Object.values(rows).some((v) => v === 'matched' || v === 'waiting');
+    setFriendAsk('first', !!activityId && !hiddenByOpen && vis.length > 0 && !yes && !profileFor);
+  }, [list, rows, hiddenByOpen, profileFor, activityId]);
+  useEffect(() => () => setFriendAsk('first', false), []);
 
   useEffect(() => {
     alive.current = true;
@@ -100,7 +115,7 @@ export function FirstFriendCard({
     );
   }
 
-  if (!list || !list.length) return null;
+  if (!list || !list.length || hiddenByOpen) return null;
   const visible = list.filter((c) => rows[c.cand] !== 'skip');
   if (!visible.length) return null;
   const anyYes = Object.values(rows).some((v) => v === 'matched' || v === 'waiting');

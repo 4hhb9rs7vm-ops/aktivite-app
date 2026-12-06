@@ -126,9 +126,13 @@ const KIND_TR: Record<string, string> = {
   badge: 'Rozet',
   welcome: 'Hoş geldin puanı',
   share: 'İlk paylaşım',
+  share_day: 'Paylaşım günü',
   invite: 'Arkadaşın katıldı',
   profile: 'Yaşını ekledin',
   game: 'Oyun kazandın',
+  game_play: 'Oyun oynadın',
+  selam_reply: 'Selamına cevap geldi',
+  friend: 'Yeni arkadaş',
 };
 const KIND_EN: Record<string, string> = {
   question: 'Question of the Day',
@@ -138,9 +142,13 @@ const KIND_EN: Record<string, string> = {
   badge: 'Badge',
   welcome: 'Welcome points',
   share: 'First share',
+  share_day: 'Share day',
   invite: 'A friend joined',
   profile: 'Added your age',
   game: 'Won a game',
+  game_play: 'Played a game',
+  selam_reply: 'Your hello got a reply',
+  friend: 'New friend',
 };
 const KIND_ICON: Record<string, { e: string; bg: string }> = {
   question: { e: '💬', bg: '#F1F0FD' },
@@ -151,9 +159,13 @@ const KIND_ICON: Record<string, { e: string; bg: string }> = {
   badge: { e: '🏅', bg: '#FDEEE2' },
   welcome: { e: '🎁', bg: '#FDEEE2' },
   share: { e: '📣', bg: '#FDEEE2' },
+  share_day: { e: '📣', bg: '#FDEEE2' },
   invite: { e: '🤝', bg: '#E8EBFE' },
   profile: { e: '🎂', bg: '#FDEEE2' },
   game: { e: '🎮', bg: '#E8EBFE' },
+  game_play: { e: '🎮', bg: '#E8EBFE' },
+  selam_reply: { e: '👋', bg: '#E8F6EE' },
+  friend: { e: '🤝', bg: '#E8F6EE' },
 };
 
 function itemTitle(it: PointsItem, lang: Lang): string {
@@ -164,7 +176,7 @@ function itemTitle(it: PointsItem, lang: Lang): string {
     if (b) return T ? `${b.name.tr} rozeti` : `${b.name.en} badge`;
     return T ? KIND_TR.badge : KIND_EN.badge;
   }
-  return (T ? KIND_TR : KIND_EN)[it.kind] ?? it.kind;
+  return (T ? KIND_TR : KIND_EN)[it.kind] ?? (T ? 'Puan' : 'Points'); // 1.6.7: bilinmeyen tür ham anahtar göstermesin
 }
 
 function itemSub(it: PointsItem, lang: Lang): string | null {
@@ -180,9 +192,12 @@ function itemSub(it: PointsItem, lang: Lang): string | null {
   }
   if (it.kind === 'streak') return T ? 'Seri bonusu' : 'Streak bonus';
   if (it.kind === 'badge') return T ? 'Rozet puanı' : 'Badge points';
-  if (it.kind === 'welcome') return T ? 'Hoş geldin hediyesi' : 'Welcome gift';
+  if (it.kind === 'welcome') return it.ref === 'name' ? (T ? 'Takma adını seçtin' : 'You picked a nickname') : T ? 'Hoş geldin hediyesi' : 'Welcome gift';
+  // 1.6.7: sosyal puanlar
+  if ((it.kind === 'selam_reply' || it.kind === 'friend') && it.info) return it.info;
   if (it.kind === 'share' || it.kind === 'profile') return T ? 'Bir kereye özel' : 'One time only';
-  if (it.kind === 'game') {
+  if (it.kind === 'share_day') return T ? 'Şu An\'ı paylaştığın için' : 'For sharing Şu An';
+  if (it.kind === 'game' || it.kind === 'game_play') {
     const g = it.infoEn === 'rps' ? (T ? 'Taş Kağıt Makas' : 'Rock Paper Scissors') : it.infoEn === 'xox' ? 'XOX' : T ? 'Sayı Tut' : 'Guess the Number';
     return it.info ? `${g} · ${it.info}` : g;
   }
@@ -794,6 +809,8 @@ export function WelcomePointsHost({ lang, streak }: { lang: Lang; streak?: Local
     const t = setTimeout(async () => {
       if (cancelled || !(await isNewUser())) return;
       if (!(await claimWelcomePoints()) || cancelled) return;
+      // 1.6.6p: ilk gün kutlama penceresi yok (puan yine yazılır, puan geçmişinde görünür)
+      if (await isFirstDay()) return;
       cancelWait = whenOverlayFree(() => {
         if (cancelled) return;
         noteCelebration();

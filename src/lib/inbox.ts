@@ -1,5 +1,6 @@
 // 1.6.0: Mesaj kutusu. Bana gelen tepkiler, bana sorulan sorular, sorularıma gelen cevaplar, selam ve rozetler.
 // Son 30 gün; günlere ve aktivitelere göre gruplu. Kişi sayısı ve gönderen kimliği sunucudan hiç gelmez.
+import { dropShared } from '@/lib/shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { friendUnseenTotal } from '@/lib/friendMsgs';
 import { getIncomingOffers } from '@/lib/friends';
@@ -32,6 +33,7 @@ export function onInboxChanged(fn: Listener): () => void {
   };
 }
 export function notifyInboxChanged(): void {
+  dropShared('threads', 'offers'); // 1.6.6z: kendi hareketinden sonra listeler hemen tazelensin
   listeners.forEach((fn) => {
     try {
       fn();
@@ -177,7 +179,7 @@ export async function markInboxSeen(): Promise<void> {
 // ---- 1.6.0b: Mesaj kutusu v2 ----
 // Her şey bir an: saatli, o an seçtiğin aktiviteyle. Karşıdaki kişinin kimliği değil, kendi seçtikleri (etiket) gelir.
 
-export type Tags = { seg: string | null; sub: { tr: string; en: string } | null };
+export type Tags = { name?: string | null; seg: string | null; sub: { tr: string; en: string } | null }; // 1.6.7d: name
 export type CloseKey = 'clap' | 'smile' | 'shake' | 'laugh' | 'thanks'; // 1.6.4f: 😂 ve 🙏 eklendi
 export const CLOSE_EMOJI: Record<CloseKey, string> = { clap: '🙌', smile: '😄', laugh: '😂', thanks: '🙏', shake: '🤝' };
 export type InboxItem =
@@ -216,7 +218,7 @@ export type InboxTop = { item: TopItem | null; ask: boolean; got: number; ans: n
 
 function parseTags(v: any): Tags {
   const sub = v?.sub && typeof v.sub.tr === 'string' ? { tr: String(v.sub.tr), en: String(v.sub.en ?? v.sub.tr) } : null;
-  return { seg: str(v?.seg), sub };
+  return { name: str(v?.name), seg: str(v?.seg), sub };
 }
 
 function closeKey(v: unknown): CloseKey | null {
@@ -368,6 +370,7 @@ export function tagLabels(tags: Tags | null, lang: Lang): string[] {
   if (!tags) return [];
   const tr = (lang as string) === 'tr';
   const out: string[] = [];
+  if (tags.name) out.push(`🙂 ${tags.name}`); // 1.6.7d: takma adı varsa önce o
   const s = tags.seg ? SEG[tags.seg] : null;
   if (s) out.push(tr ? s.tr : s.en);
   if (tags.sub) out.push(tr ? tags.sub.tr : tags.sub.en);

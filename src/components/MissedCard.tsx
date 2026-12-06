@@ -10,6 +10,7 @@ import * as Haptics from 'expo-haptics';
 
 import type { Lang } from '@/lib/i18n';
 import { track } from '@/lib/analytics';
+import { claimPromptSlot } from '@/lib/firstVisit';
 import { getMissedSummary, type MissedSummary } from '@/lib/firstFriends';
 import { getNotifications, hasNotificationPermission } from '@/lib/notifications';
 import { acceptNotifAsk } from '@/lib/notifAsk';
@@ -46,6 +47,7 @@ export function MissedCard({ lang, style }: { lang: Lang; style?: StyleProp<View
       if (s.n >= MAX || (s.last && Date.now() - s.last < GAP_MS)) return;
       const m = await getMissedSummary();
       if (!alive.current || !m || m.people <= 0) return;
+      if (!(await claimPromptSlot('missed')) || !alive.current) return; // 1.6.6p: ilk gün yok, sonra ara ara
       setSum(m);
       setSt('ask');
       track('notif_ask_shown', { source: 'missed', people: m.people });

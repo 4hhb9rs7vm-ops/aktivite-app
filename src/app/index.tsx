@@ -131,9 +131,12 @@ import { answerSegment, cancelLeagueNotification, markHomeReturn } from '@/lib/c
 import { CampusSchoolPicker } from '@/components/CampusLeague';
 import { initFirstRun, resetFirstRun } from '@/lib/firstRun';
 import { PointsMomentHost, PredictionChip, PredictionWeeklyHost, WelcomePointsHost } from '@/components/Prediction';
-import { claimShareBonus, pointsChanged, shareBonusClaimed, SHARE_POINTS } from '@/lib/prediction';
+import { claimShareBonus, pointsChanged, shareBonusClaimed, SHARE_DAY_POINTS, SHARE_POINTS } from '@/lib/prediction';
+import { claimPromptSlot } from '@/lib/firstVisit';
+import { onClubEntered } from '@/lib/clubs';
 import { UNIVERSITY_OTHER } from '@/lib/universities';
 import { TAB_BAR_HEIGHT, TabBar, TabId } from '@/components/TabBar';
+import { firstAbNow, getFirstAb, requestGateCheck } from '@/lib/firstAb';
 import { MeTab } from '@/components/MeTab';
 import { ProfileButton } from '@/components/ProfileButton';
 import { OpenInviteCard } from '@/components/OpenInviteCard';
@@ -158,14 +161,22 @@ import { acceptNotifAsk, canAskNotifHome, noteNotifHomeDeclined } from '@/lib/no
 import { NotifSheet } from '@/components/NotifSheet';
 import { OkNokTab } from '@/components/OkNokTab';
 import { FirstFriendCard } from '@/components/FirstFriendCard';
+import { MomentExtras } from '@/components/MomentExtras';
+import { WeatherLine } from '@/components/WeatherLine';
 import { NotifPickCard } from '@/components/NotifPickCard';
 import { OPEN_TOAST_KEY, RandomFindCard, RandomToast } from '@/components/RandomGame';
+import { PassiveCard, usePassiveCard } from '@/components/PassiveCard';
+import { BadgesTab } from '@/components/BadgesTab';
+import { MomentRecent } from '@/components/MomentRecent';
+import { onPendingPick, withMoment } from '@/lib/pendingPick';
+import { FriendSameCard, OffWorkCard, PromiseDueCard, PromiseSetCard, WeekReadyCard, YesterdayCard } from '@/components/DailyHooks';
 import { InviteJoinStep } from '@/components/InviteJoinStep';
 import { MissedCard } from '@/components/MissedCard';
 import { onResultSeen, type SeenKind } from '@/lib/overlay';
 import { isOverlayBusy, setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import {
   deleteFriendData,
+  getMyFriendProfile,
   FRIEND_MUTES_KEY,
   FRIENDS_SETUP_KEY,
   isFriendsSetup,
@@ -178,7 +189,14 @@ import {
 const SESSION_MS = 30 * 60 * 1000;
 // 1.6.1: an kilidi aktiviteye göre (sunucu kataloğundaki lock_min). Mola / çay 15 dk, yemek / telefon 20 dk, diğerleri 30 dk.
 const LOCK_MIN_BY_ID: Record<string, number> = {};
+// 1.6.8b: test hesabı (Şu An Ekibi, resmi profil)
+// 1.6.9a: yalnızca ekip hesabında an kilidi yok: an, yeni an seçilene kadar sürer (12 saat), istediği kadar değiştirebilir.
+// Sonuç ekranında alt menü de görünür. Diğer herkes için kurallar aynı.
+let TESTER = false;
+const TESTER_KEY = 'tester_v1';
+const TESTER_MOMENT_MS = 12 * 3600 * 1000;
 function lockMsFor(id: string | null | undefined): number {
+  if (TESTER) return TESTER_MOMENT_MS;
   const m = id ? LOCK_MIN_BY_ID[id] : undefined;
   return (m && m >= 5 && m <= 120 ? m : 30) * 60 * 1000;
 }
@@ -198,6 +216,7 @@ const SHARE_TIP_KEY = 'share_tip_seen_v1';
 // 1.5.1: "Bu oran hikâyelik!" ipucu, gerçek bir oran çıktığında ilk 3 kez (günde en fazla 1)
 const SHARE_TIP2_KEY = 'share_tip_v2'; // { n: gösterim sayısı, day: 'YYYY-MM-DD' }
 const SHARE_TIP_MAX = 3;
+const SUPPORT_GAP_MS = 7 * 24 * 3600 * 1000; // 166o: "birlikte büyütelim" en fazla haftada bir
 
 const PRIVACY_URLS: Record<Lang, string> = {
   tr: 'https://4hhb9rs7vm-ops.github.io/aktivite-app/gizlilik/',
@@ -459,7 +478,7 @@ function applyCatalog(c: Catalog) {
         id: g.id,
         tr: g.tr,
         en: g.en,
-        ids: c.activities.filter((a) => a.group === g.id && !a.mood).map((a) => a.id),
+        ids: c.activities.filter((a) => (a.group === g.id || (a.also ?? []).includes(g.id)) && !a.mood).map((a) => a.id),
       }))
       .filter((g) => g.ids.length > 0)
   );
@@ -1393,10 +1412,10 @@ const STORY_BG = '#0E2850';
 const STORY_ACCENT = '#F4B88A'; // 1.5.6: paylaşım kartında sarı yerine şeftali
 
 // Kaydedilen (ekran dışı) kart
-function StoryCard({ innerRef, story }: { innerRef: React.RefObject<View | null>; story: Story }) {
+function StoryCard({ innerRef, story, code }: { innerRef: React.RefObject<View | null>; story: Story; code?: string | null }) {
   return (
     <View style={styles.shareCardWrap} pointerEvents="none">
-      <StoryCardBody innerRef={innerRef} story={story} glowId="storyGlow" />
+      <StoryCardBody innerRef={innerRef} story={story} glowId="storyGlow" code={code} />
     </View>
   );
 }
@@ -1406,10 +1425,12 @@ function StoryCardBody({
   innerRef,
   story,
   glowId,
+  code,
 }: {
   innerRef?: React.RefObject<View | null>;
   story: Story;
   glowId: string;
+  code?: string | null; // 166o: davet kodu kutusu (görünen adı olan kişide)
 }) {
   const glow = story.colors[1];
   const noData = story.tier === 'none';
@@ -1471,6 +1492,12 @@ function StoryCardBody({
           <MiniLogoMark size={15} />
           <Text style={styles.storyBrandText}>Şu An</Text>
         </View>
+        {code ? (
+          <View style={styles.storyCode}>
+            <Text style={styles.storyCodeLabel}>{story.codeLabel}</Text>
+            <Text style={styles.storyCodeText}>{code}</Text>
+          </View>
+        ) : null}
       </View>
   );
 }
@@ -1487,9 +1514,11 @@ function SharePreviewSheet({
   lang,
   hint,
   bonus,
+  code,
   cancelLabel,
   onShare,
   onMessage,
+  onStatus,
   onClose,
   onDismiss,
 }: {
@@ -1500,9 +1529,11 @@ function SharePreviewSheet({
   lang: Lang;
   hint: string;
   bonus: boolean; // ilk paylaşım puanı henüz alınmadı
+  code?: string | null;
   cancelLabel: string;
   onShare: () => void;
   onMessage: () => void;
+  onStatus?: () => void; // 1.6.9d: WhatsApp Durumu
   onClose: () => void;
   onDismiss?: () => void;
 }) {
@@ -1532,16 +1563,22 @@ function SharePreviewSheet({
           <Text style={styles.sheetTitle}>{title}</Text>
           <View style={styles.previewFrame}>
             <View style={styles.previewInner} pointerEvents="none">
-              <StoryCardBody story={story} glowId="storyGlowPreview" />
+              <StoryCardBody story={story} glowId="storyGlowPreview" code={code} />
             </View>
           </View>
           <View style={styles.sheetHint}>
             <Ionicons name="link-outline" size={18} color={fg} />
             <Text style={styles.sheetHintText}>{hint}</Text>
           </View>
-          <Pressable style={[styles.primaryAction, { backgroundColor: fg }]} onPress={onMessage} accessibilityRole="button">
-            <Ionicons name="chatbubble-ellipses-outline" size={18} color="#ffffff" />
-            <Text style={styles.primaryActionText}>{messageLabel}</Text>
+          {onStatus ? (
+            <Pressable style={[styles.primaryAction, { backgroundColor: '#25D366' }]} onPress={onStatus} accessibilityRole="button">
+              <Ionicons name="logo-whatsapp" size={19} color="#ffffff" />
+              <Text style={styles.primaryActionText}>{T ? 'WhatsApp Durumuna koy' : 'Post to WhatsApp Status'}</Text>
+            </Pressable>
+          ) : null}
+          <Pressable style={[styles.primaryAction, onStatus ? styles.secondAction : null, { backgroundColor: onStatus ? '#F0F1F4' : fg }]} onPress={onMessage} accessibilityRole="button">
+            <Ionicons name="chatbubble-ellipses-outline" size={18} color={onStatus ? INK : '#ffffff'} />
+            <Text style={[styles.primaryActionText, onStatus ? { color: INK } : null]}>{messageLabel}</Text>
           </Pressable>
           <Pressable style={[styles.primaryAction, styles.secondAction]} onPress={onShare} accessibilityRole="button">
             <Ionicons name="share-social-outline" size={18} color={INK} />
@@ -2352,6 +2389,8 @@ function ShareTipOverlay({
   fg,
   label,
   lang,
+  variant = 'tip',
+  bonus = false,
   onClose,
   onShare,
 }: {
@@ -2359,26 +2398,46 @@ function ShareTipOverlay({
   fg: string;
   label: string;
   lang: Lang;
+  variant?: 'tip' | 'support'; // 166o: support = "Şu An'ı birlikte büyütelim"
+  bonus?: boolean; // ilk paylaşım puanı henüz alınmadı
   onClose: () => void;
   onShare: () => void;
 }) {
   const tr = lang === 'tr';
   if (!rect) return null;
+  const sup = variant === 'support';
+  const pts = bonus ? SHARE_POINTS : SHARE_DAY_POINTS;
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <Pressable style={ws.dim} onPress={onClose}>
         {/* Balon: düğmenin hemen üstünde */}
         <View style={[ws.tipArea, { height: Math.max(0, rect.y - 14) }]} pointerEvents="box-none">
           <Pressable style={ws.tip} onPress={() => {}}>
-            <Text style={ws.tipTitle}>{tr ? '📸 Bu oran hikâyelik!' : '📸 This one is story-worthy!'}</Text>
-            <Text style={ws.tipText}>
-              {tr
-                ? 'Instagram hikâyende paylaş, arkadaşların da "ben ne yapıyorum?" desin. Hazır kart bir dokunuşta.'
-                : 'Share it on your Instagram story and get your friends asking "what am I doing?" The card is one tap away.'}
-            </Text>
-            <Pressable style={ws.tipOk} onPress={onClose} hitSlop={8} accessibilityRole="button">
-              <Text style={ws.tipOkText}>{tr ? 'Tamam' : 'OK'}</Text>
-            </Pressable>
+            {sup ? (
+              <>
+                <Text style={ws.tipTitle}>{tr ? 'Şu An\'ı birlikte büyütelim 💜' : 'Let\'s grow Şu An together 💜'}</Text>
+                <Text style={ws.tipText}>
+                  {tr
+                    ? `Küçük bir ekibiz ve reklam yerine sana güveniyoruz. Bu anı hikâyende paylaşırsan kartında davet kodun da çıkar, gelen her arkadaş için ikinize 50 puan. Paylaşınca +${pts} puan senin.`
+                    : `We're a small team and we count on you instead of ads. Share this moment on your story; your invite code is on the card and every friend who joins gets you both 50 points. Sharing gives you +${pts} points.`}
+                </Text>
+                <Pressable style={ws.tipOk} onPress={onClose} hitSlop={8} accessibilityRole="button">
+                  <Text style={ws.tipOkText}>{tr ? 'Şimdi değil' : 'Not now'}</Text>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Text style={ws.tipTitle}>{tr ? '📸 Bu oran hikâyelik!' : '📸 This one is story-worthy!'}</Text>
+                <Text style={ws.tipText}>
+                  {tr
+                    ? 'Instagram hikâyende paylaş, arkadaşların da "ben ne yapıyorum?" desin. Hazır kart bir dokunuşta.'
+                    : 'Share it on your Instagram story and get your friends asking "what am I doing?" The card is one tap away.'}
+                </Text>
+                <Pressable style={ws.tipOk} onPress={onClose} hitSlop={8} accessibilityRole="button">
+                  <Text style={ws.tipOkText}>{tr ? 'Tamam' : 'OK'}</Text>
+                </Pressable>
+              </>
+            )}
           </Pressable>
           <View style={ws.tipArrow} />
         </View>
@@ -2393,7 +2452,7 @@ function ShareTipOverlay({
             <Ionicons name="share-social-outline" size={18} color="#ffffff" />
             {/* Düğme artık yarım genişlikte: gerçeğindeki kısa yazıyı kullan, taşmasın */}
             <Text style={styles.primaryActionText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
-              {tr ? 'Arkadaşınla paylaş' : 'Share with a friend'}
+              {sup ? (tr ? 'Hikâyende paylaş' : 'Share to story') : tr ? 'Arkadaşınla paylaş' : 'Share with a friend'}
             </Text>
           </Pressable>
         </View>
@@ -2528,11 +2587,15 @@ export default function HomeScreen() {
   }, [welcomeOpen, welcomeSchoolOpen]);
   const [welcomeCheck, setWelcomeCheck] = useState(0);
   const pendingShareUri = useRef<string | null>(null);
+  const statusShare = useRef(false); // 1.6.9d: bu paylaşım WhatsApp Durumu için mi
+  const [statusTip, setStatusTip] = useState(false);
   const pendingShareMsg = useRef<string | null>(null); // 1.5.7: yazılı mesaj paylaşımı
   const shareBusy = useRef(false); // davet bağlantısı hazırlanırken ikinci dokunuşu yut
   const sharePct = useRef<number | null>(null); // paylaşım mesajındaki oran
   const [shareBonusOpen, setShareBonusOpen] = useState(false); // ilk paylaşım puanı duruyor mu
   const [shareTipRect, setShareTipRect] = useState<TipRect | null>(null);
+  const [shareTipVariant, setShareTipVariant] = useState<'tip' | 'support'>('tip');
+  const [shareTipBonus, setShareTipBonus] = useState(false);
   const shareBtnRef = useRef<View>(null);
   // Kampüs karşılaştırması: sadece öğrenci olup listeden üniversite seçenler için
   const campus =
@@ -2552,6 +2615,22 @@ export default function HomeScreen() {
     return () => {
       cancelNotifAsk();
     };
+  }, []);
+
+  // 1.6.8b: test hesabı mı? (önce telefondaki kayıt, sonra sunucu)
+  useEffect(() => {
+    AsyncStorage.getItem(TESTER_KEY)
+      .then((v) => {
+        if (v === '1') TESTER = true;
+      })
+      .catch(() => {});
+    getMyFriendProfile()
+      .then((p) => {
+        if (!p) return;
+        TESTER = p.official === true;
+        AsyncStorage.setItem(TESTER_KEY, TESTER ? '1' : '0').catch(() => {});
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -2850,14 +2929,16 @@ export default function HomeScreen() {
   }
 
   // Hoş geldin kartı: ilk açılışta ana ekranda bir kez (Ben → Sıfırla sonrası yeniden).
+  // 1.6.9c: "Önce an seç" B grubunda 2. an seçildikten sonra (ana ekrana dönünce) gelir.
   useEffect(() => {
     if (!ready || !splashDone || selected || tab !== 'now') return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let reserved = false;
-    AsyncStorage.getItem(WELCOME_KEY)
-      .then((seen) => {
+    Promise.all([AsyncStorage.getItem(WELCOME_KEY), getFirstAb()])
+      .then(([seen, g]) => {
         if (seen || cancelled) return;
+        if (g === 'B' && history.length < 2) return;
         // 1.5.4 (26): Yer ayır, Günün Sorusu hoş geldin kartından önce açılmasın
         reserved = true;
         setOverlayBusy('welcome', true);
@@ -2878,7 +2959,7 @@ export default function HomeScreen() {
         if (reserved) setOverlayBusy('welcome', false);
       }
     };
-  }, [ready, splashDone, selected, tab, welcomeCheck]);
+  }, [ready, splashDone, selected, tab, welcomeCheck, history.length]);
 
   function closeWelcome() {
     tap(true);
@@ -2964,21 +3045,37 @@ export default function HomeScreen() {
     const d = new Date();
     const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     AsyncStorage.getItem(SHARE_TIP2_KEY)
-      .then((raw) => {
-        let st = { n: 0, day: '' };
+      .then(async (raw) => {
+        let st = { n: 0, day: '', sup: 0 };
         try {
           if (raw) st = { ...st, ...JSON.parse(raw) };
         } catch {}
-        if (cancelled || st.n >= SHARE_TIP_MAX || st.day === today) return;
+        if (cancelled || st.day === today) return;
+        // 166o: ilk 3 ipucundan sonra "Şu An'ı birlikte büyütelim" (haftada en fazla bir; 3+ aktif gün,
+        // görünen adı olan kişi; ruh hali ve hassas anlarda asla)
+        let variant: 'tip' | 'support' = 'tip';
+        if (st.n >= SHARE_TIP_MAX) {
+          const days = new Set(history.map((h) => new Date(h.at).toDateString())).size;
+          if (!selected || selected.mood || isSensitiveActivity(selected.id)) return;
+          if (!me.displayName || days < 3 || Date.now() - (st.sup || 0) < SUPPORT_GAP_MS) return;
+          variant = 'support';
+        }
+        const bonus = !(await shareBonusClaimed());
+        if (cancelled) return;
+        // 1.6.6p: ilk gün paylaş ipucu yok; sonra açılış başına en fazla bir "ara ara" kartı
+        if (!(await claimPromptSlot(variant === 'support' ? 'support' : 'sharetip')) || cancelled) return;
         timer = setTimeout(() => {
           if (cancelled || !shareBtnRef.current) return;
           // Başka bir pencere (rozet kutlaması, Günün Sorusu) açıksa bu sefer gösterme
           if (isOverlayBusy('sharetip')) return;
           shareBtnRef.current.measureInWindow((x, y, w, h) => {
             if (cancelled || !w || !h || isOverlayBusy('sharetip')) return;
-            AsyncStorage.setItem(SHARE_TIP2_KEY, JSON.stringify({ n: st.n + 1, day: today })).catch(() => {});
+            const next = variant === 'support' ? { ...st, day: today, sup: Date.now() } : { ...st, n: st.n + 1, day: today };
+            AsyncStorage.setItem(SHARE_TIP2_KEY, JSON.stringify(next)).catch(() => {});
             AsyncStorage.setItem(SHARE_TIP_KEY, '1').catch(() => {});
-            track('insta_tip_shown', { n: st.n + 1 });
+            track(variant === 'support' ? 'support_sheet_shown' : 'insta_tip_shown', { n: st.n + 1, bonus });
+            setShareTipVariant(variant);
+            setShareTipBonus(bonus);
             setShareTipRect({ x, y, w, h });
           });
         }, 1200);
@@ -3136,6 +3233,20 @@ export default function HomeScreen() {
     return !!l && Date.now() - l.startedAt < lockMsFor(l.id);
   }
 
+  // 1.6.6v: kulübe girince anın bu dönem için kilitlenir (2 dk'lık düzeltme hakkı biter)
+  useEffect(
+    () =>
+      onClubEntered(() => {
+        setLock((l) => {
+          if (!l || l.graceUsed) return l;
+          const next = { ...l, graceUsed: true };
+          AsyncStorage.setItem(LOCK_KEY, JSON.stringify(next)).catch(() => {});
+          return next;
+        });
+      }),
+    []
+  );
+
   function inGrace(l: MomentLock | null = lock) {
     return !!l && !l.graceUsed && Date.now() - l.startedAt < CHANGE_GRACE_MS;
   }
@@ -3165,17 +3276,21 @@ export default function HomeScreen() {
         reopenMoment(lock!);
         return;
       }
-      if (!inGrace()) {
+      if (TESTER) {
+        // 1.6.9a: ekip hesabı: beklemeden yeni an, yeni pencere
+        cancelMomentEndNotification();
+      } else if (!inGrace()) {
         tap(true);
         setLockNotice(true);
         return;
+      } else {
+        // İlk 2 dakika içinde farklı bir an: tek seferlik düzeltme, pencere sıfırlanmaz
+        windowStart = lock!.startedAt;
+        graceUsed = true;
+        const oldAt = lock!.startedAt;
+        updateHistory((h) => h.filter((e) => e.at !== oldAt));
+        cancelMomentEndNotification();
       }
-      // İlk 2 dakika içinde farklı bir an: tek seferlik düzeltme, pencere sıfırlanmaz
-      windowStart = lock!.startedAt;
-      graceUsed = true;
-      const oldAt = lock!.startedAt;
-      updateHistory((h) => h.filter((e) => e.at !== oldAt));
-      cancelMomentEndNotification();
     } else if (carry !== null && t - carry < SESSION_MS) {
       // "Aktivitemi değiştir" ile düzeltme yapılmış: aynı pencere devam eder
       windowStart = carry;
@@ -3191,7 +3306,7 @@ export default function HomeScreen() {
     AsyncStorage.setItem(LOCK_KEY, JSON.stringify(next)).catch(() => {});
     const firstToday = !history.some((e) => dayKey(e.at) === dayKey(t));
     updateHistory((h) => [...h, { id: a.id, at: windowStart, guess: null, pct: null }]);
-    if (endNotify) scheduleMomentEndNotification(windowStart, lang);
+    if (endNotify && !TESTER) scheduleMomentEndNotification(windowStart, lang);
     if (firstToday && computeStreak(history).count >= 1) {
       // Seri bir gün daha uzadı
       setTimeout(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {}), 300);
@@ -3237,6 +3352,8 @@ export default function HomeScreen() {
 
   // Ana ekrana dön ama anı kilitli tut
   function goHome() {
+    // 1.6.9c: B grubunda an seçildikten sonra ana ekrana dönünce Günün Sorusu
+    if (firstAbNow() === 'B') requestGateCheck();
     // 1.5.3: Sonuç ekranından ana ekrana dönüş (öğrenci sorusu ilk açılışta bundan sonra gelir)
     if (selected) markHomeReturn().catch(() => {});
     cancelNotifAsk();
@@ -3336,6 +3453,8 @@ export default function HomeScreen() {
 
   function switchTab(next: TabId) {
     if (next === 'friends' && friendsTip) dismissFriendsTip();
+    // 1.6.9a: ekip hesabı sonuç ekranındaki alt menüden geçerken an açık kalır (kilit sürer)
+    if (selected) goHome();
     if (next === tab) return;
     tap(true);
     setTab(next);
@@ -3415,12 +3534,23 @@ export default function HomeScreen() {
     shareBonusClaimed()
       .then((c) => setShareBonusOpen(!c))
       .catch(() => {});
+    // 166o: geçerli bir davet zaten varsa kodu önizlemede göster (yenisi paylaş'a basınca açılır)
+    if (me.displayName && !(storyLink?.invite && storyLink.until > Date.now())) {
+      getMyInvites()
+        .then((list) => {
+          const now = Date.now();
+          const inv = list.find((i) => i.expiresAt > now && i.uses < i.maxUses);
+          if (inv) setStoryLink({ url: inviteUrl(inv.code, me.displayName), invite: true, until: inv.expiresAt, code: inv.code });
+        })
+        .catch(() => {});
+    }
     setSharePreviewOpen(true);
   }
 
   // 1.5.2: hikâyeye eklenecek link. Görünen adı olan (arkadaş özelliğini kuran) kişide kendi davet linki,
   // yoksa indirme linki. Paylaş'a basınca panoya kopyalanır.
-  const [storyLink, setStoryLink] = useState<{ url: string; invite: boolean; until: number } | null>(null);
+  const [storyLink, setStoryLink] = useState<{ url: string; invite: boolean; until: number; code?: string } | null>(null);
+  const storyCode = storyLink?.invite && storyLink.until > Date.now() ? storyLink.code ?? null : null;
   // 1.5.7: davet, panel açılınca değil paylaşma düğmesine basılınca oluşturulur
   // (kişi paylaşmadan vazgeçerse Arkadaşlar'da kendi açmadığı bir davet görmesin).
   async function prepareStoryLink(): Promise<{ url: string; invite: boolean }> {
@@ -3435,7 +3565,7 @@ export default function HomeScreen() {
           if ('invite' in r) inv = r.invite;
         }
         if (inv) {
-          const link = { url: inviteUrl(inv.code, me.displayName), invite: true, until: inv.expiresAt };
+          const link = { url: inviteUrl(inv.code, me.displayName), invite: true, until: inv.expiresAt, code: inv.code };
           setStoryLink(link);
           return link;
         }
@@ -3449,6 +3579,10 @@ export default function HomeScreen() {
   async function shareStory() {
     if (!selected || !shareRef.current) return;
     tap();
+    // 166o: davet kodu görselde çıksın diye bağlantı yakalamadan önce hazırlanır
+    const hadCode = !!storyCode;
+    const link = await prepareStoryLink();
+    if (link.invite && !hadCode) await new Promise((r) => setTimeout(r, 200));
     let uri: string;
     try {
       // iOS'ta width/height "nokta" cinsinden alınıp ekran ölçeğiyle çarpılıyor
@@ -3467,13 +3601,41 @@ export default function HomeScreen() {
       return;
     }
     pendingShareUri.current = uri;
-    // Hikâyedeki link etiketine yapıştırmak için linki panoya kopyala
-    const link = await prepareStoryLink();
-    Clipboard.setStringAsync(link.url).catch(() => {});
+    // Hikâyedeki link etiketine yapıştırmak için linki panoya kopyala (1.6.9l: link anı da taşır, "Birlikte katıl")
+    Clipboard.setStringAsync(withMoment(link.url, selected.id, activityName(selected.id, lang))).catch(() => {});
     track('app_share', { from: 'story', invite: link.invite });
     setSharePreviewOpen(false);
     // iOS'ta panelin onDismiss'i tetikler; Android'de ya da tetiklenmezse yedek zamanlayıcı
     setTimeout(openShareSheet, Platform.OS === 'ios' ? 1200 : 450);
+  }
+
+  // 1.6.9d: WhatsApp Durumu. Hikâye görseli (1080x1920) paylaşım ekranına gider; link panoya kopyalanır,
+  // kısa ipucu: "WhatsApp'ı seç → en üstte 'Durumum'". Doğrudan durum ekranı 1.6.1 mağaza sürümünde (yerel paket).
+  async function shareStatus() {
+    if (!selected || !shareRef.current) return;
+    tap();
+    const hadCode = !!storyCode;
+    const link = await prepareStoryLink();
+    if (link.invite && !hadCode) await new Promise((r) => setTimeout(r, 200));
+    let uri: string;
+    try {
+      const scale = Platform.OS === 'ios' ? PixelRatio.get() : 1;
+      uri = await captureRef(shareRef, { format: 'jpg', quality: 0.92, result: 'tmpfile', width: Math.round(1080 / scale), height: Math.round(1920 / scale) });
+    } catch {
+      setSharePreviewOpen(false);
+      Alert.alert(tx.shareErrorTitle, tx.shareErrorText);
+      return;
+    }
+    pendingShareUri.current = uri;
+    statusShare.current = true;
+    Clipboard.setStringAsync(withMoment(link.url, selected.id, activityName(selected.id, lang))).catch(() => {});
+    track('status_share', { invite: link.invite, id: selected.id });
+    setSharePreviewOpen(false);
+    setStatusTip(true);
+    setTimeout(() => {
+      setStatusTip(false);
+      openShareSheet();
+    }, 2200);
   }
 
   // 1.5.7 "Arkadaşına gönder": yazılı mesaj, bağlantı (varsa kişisel davet bağlantısı) içinde gider.
@@ -3490,7 +3652,7 @@ export default function HomeScreen() {
           ? `%${p.toFixed(1).replace('.', ',')}`
           : `${p.toFixed(1)}%`
         : null;
-    pendingShareMsg.current = momentMessage(activityName(selected.id, lang), pctText, link.url, lang);
+    pendingShareMsg.current = momentMessage(activityName(selected.id, lang), pctText, withMoment(link.url, selected.id, activityName(selected.id, lang)), lang);
     track('app_share', { from: 'message', invite: link.invite });
     setSharePreviewOpen(false);
     setTimeout(openShareSheet, Platform.OS === 'ios' ? 1200 : 450);
@@ -3515,8 +3677,14 @@ export default function HomeScreen() {
     try {
       const available = await Sharing.isAvailableAsync();
       if (available) {
-        await Sharing.shareAsync(uri, { mimeType: 'image/jpeg', UTI: 'public.jpeg', dialogTitle: tx.shareDialog });
-        track('activity_share', { id: selected?.id ?? null });
+        const forStatus = statusShare.current;
+        statusShare.current = false;
+        await Sharing.shareAsync(uri, {
+          mimeType: 'image/jpeg',
+          UTI: 'public.jpeg',
+          dialogTitle: forStatus ? (lang === 'tr' ? "WhatsApp'ı seç, sonra en üstte 'Durumum'" : "Pick WhatsApp, then 'My status'") : tx.shareDialog,
+        });
+        track('activity_share', { id: selected?.id ?? null, status: forStatus });
         claimShareBonus().catch(() => {});
       } else {
         Alert.alert(tx.shareUnavailableTitle, tx.shareUnavailableText);
@@ -3542,6 +3710,42 @@ export default function HomeScreen() {
       setDashboardLoading(false);
     });
   }
+
+  // 1.6.9e: pasif anlarda "boş an" kartı (A/B, ekip hep görür)
+  const passiveOn = usePassiveCard(selected?.id ?? '', TESTER);
+  // 1.6.9l: "Birlikte katıl" linkiyle gelindiyse o anı seç (ana ekran hazır olunca)
+  useEffect(() => {
+    if (!ready) return;
+    return onPendingPick((id) => {
+      const a = ACTIVITIES_BY_ID[id];
+      if (!a) return;
+      setTab('now');
+      setTimeout(() => selectActivity(a), 400);
+    });
+  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 1.6.9h: Rozetler Ben sekmesinden açılır; sekme değişince kapanır
+  const [meBadges, setMeBadges] = useState(false);
+  // 1.6.9i: hızlı ilk an A/B (yalnız hiç an seçmemiş yeni kullanıcılar). Q: en çok seçilen 5 an + "Tüm anlar"; C: bugünkü ekran
+  const [quickAb, setQuickAb] = useState<'Q' | 'C' | 'X' | null>(null);
+  const [showAllActs, setShowAllActs] = useState(false);
+  useEffect(() => {
+    if (!ready || quickAb) return;
+    AsyncStorage.getItem('quick_ab_v1')
+      .then((v) => {
+        if (v === 'Q' || v === 'C' || v === 'X') {
+          setQuickAb(v);
+          return;
+        }
+        const g: 'Q' | 'C' | 'X' = history.length > 0 ? 'X' : Math.random() < 0.5 ? 'Q' : 'C';
+        setQuickAb(g);
+        AsyncStorage.setItem('quick_ab_v1', g).catch(() => {});
+        if (g !== 'X') track('quick_ab', { g });
+      })
+      .catch(() => setQuickAb('X'));
+  }, [ready, quickAb, history.length]);
+  useEffect(() => {
+    if (tab !== 'me') setMeBadges(false);
+  }, [tab]);
 
   if (!ready || !fontsLoaded) return <SafeAreaView style={styles.safe} />;
   if (!splashDone) return <Splash tx={tx} />;
@@ -3578,6 +3782,19 @@ export default function HomeScreen() {
       />
     );
   }
+
+  // ---- Alt menü (1.6.9a: ekip hesabında sonuç ekranında da kullanılır, o yüzden burada) ----
+  const tabBar = (
+    <TabBar
+      active={tab}
+      onChange={switchTab}
+      lang={lang}
+      showFriends={FRIENDS_TAB_ENABLED}
+      showPolls={pollsVisible(lang)}
+      showBadges={pollsVisible(lang)}
+      bottomInset={insets.bottom}
+    />
+  );
 
   if (selected) {
     const { bg, fg } = selected;
@@ -3946,6 +4163,22 @@ export default function HomeScreen() {
           ) : (
             <FadeScroll bg={bg}>
               {body}
+              {/* 1.6.8d: anın küçük yardımcısı oran kartının hemen altında, tek satır (öneri / tarif / izlediğin / dinlediğin) */}
+              {/* 1.6.9i: canlı hareket: son 15 dakikada aynı anı seçenler */}
+              {!picking && (resultShown || noData) && !ratioError ? <MomentRecent activityId={selected.id} lang={lang} style={{ marginTop: SP.md }} /> : null}
+              {/* 1.6.9k: akşamları yarına söz */}
+              {!picking && (resultShown || noData) && !ratioError ? (
+                <PromiseSetCard activityId={selected.id} options={sortedActivities.filter((x) => !x.mood).slice(0, 6).map((x) => x.id)} lang={lang} style={{ marginTop: SP.md }} />
+              ) : null}
+              {/* 1.6.9j: arkadaşın da şu an aynı andaysa */}
+              {!picking && (resultShown || noData) && !ratioError ? <FriendSameCard activityId={selected.id} lang={lang} style={{ marginTop: SP.md }} /> : null}
+              {/* 1.6.9e: pasif anda (P grubu) kart oran kartının hemen altında; öneri kartının yerini alır */}
+              {!picking && (resultShown || noData) && !ratioError && passiveOn ? (
+                <PassiveCard activityId={selected.id} lang={lang} style={{ marginTop: SP.md }} />
+              ) : null}
+              {!picking && (resultShown || noData) && !ratioError && !passiveOn ? (
+                <MomentExtras activityId={selected.id} lang={lang} style={{ marginTop: SP.md }} />
+              ) : null}
               {/* 1.6.6k: bildirim izni A/B, B grubu: oran kartının hemen altında küçük izin kartı */}
               {!picking && (resultShown || noData) && !ratioError ? <NotifPickCard lang={lang} style={{ marginTop: SP.md }} /> : null}
               {/* 1.6.0: tepki kutusu ve alt soru / yaş / özet kartı, oran kartının hemen altında (sıra sunucudan) */}
@@ -3977,7 +4210,7 @@ export default function HomeScreen() {
                 <FirstFriendCard activityId={selected.id} activityName={activityName(selected.id, lang)} lang={lang} style={{ marginTop: SP.md }} />
               ) : null}
               {/* 1.6.5w: anda rakip bul: sonuç ekranının en altında, tek satır (alt soruların ve an seçiminin önüne geçmesin) */}
-              {!picking && (resultShown || noData) && !ratioError ? <RandomFindCard compact lang={lang} style={{ marginTop: SP.md }} /> : null}
+              {!picking && (resultShown || noData) && !ratioError && !passiveOn ? <RandomFindCard compact lang={lang} style={{ marginTop: SP.md }} /> : null}
             </FadeScroll>
           )}
 
@@ -3988,6 +4221,15 @@ export default function HomeScreen() {
           ) : null}
 
           {/* Sayaç + hatırlatma tek kutuda; butonlar yan yana (oran kartı sıkışmasın) */}
+          {TESTER ? (
+            <View style={styles.timerBox}>
+              <Text style={styles.timerText} numberOfLines={1}>
+                {lang === 'tr'
+                  ? `⏱ ${activityName(selected.id, lang)} · ${Math.max(1, Math.floor(elapsed / 60000))} dk'dır bu andasın`
+                  : `⏱ ${activityName(selected.id, lang)} · ${Math.max(1, Math.floor(elapsed / 60000))} min in this moment`}
+              </Text>
+            </View>
+          ) : (
           <View style={styles.timerBox}>
             <View style={styles.timerLabels}>
               <Text style={styles.timerText}>
@@ -4004,8 +4246,9 @@ export default function HomeScreen() {
               />
             </View>
           </View>
+          )}
 
-          <View style={styles.buttonsRow}>
+          <View style={[styles.buttonsRow, TESTER && { marginBottom: TAB_BAR_HEIGHT + 8 }]}>
             {resultShown || noData ? (
               <View ref={shareBtnRef} collapsable={false} style={{ flex: 1.6 }}>
                 <Pressable
@@ -4020,7 +4263,21 @@ export default function HomeScreen() {
                 </Pressable>
               </View>
             ) : null}
-            {inGrace() ? (
+            {TESTER ? (
+              <Pressable
+                style={[styles.secondaryAction, { flex: 1 }]}
+                onPress={() => {
+                  tap();
+                  goHome();
+                }}
+                accessibilityLabel={lang === 'tr' ? 'Yeni an seç' : 'Pick a new moment'}
+              >
+                <Ionicons name="refresh" size={17} color={INK} />
+                <Text style={styles.buttonText} numberOfLines={1}>
+                  {lang === 'tr' ? 'Yeni an' : 'New moment'}
+                </Text>
+              </Pressable>
+            ) : inGrace() ? (
               <Pressable
                 style={[styles.secondaryAction, { flex: 1 }]}
                 onPress={() => {
@@ -4062,7 +4319,7 @@ export default function HomeScreen() {
 
         {(resultShown || noData) && story ? (
           <>
-            <StoryCard innerRef={shareRef} story={story} />
+            <StoryCard innerRef={shareRef} story={story} code={storyCode} />
             <SharePreviewSheet
               visible={sharePreviewOpen}
               story={story}
@@ -4079,9 +4336,11 @@ export default function HomeScreen() {
                     : 'The link goes inside the message. Add your name in the Friends tab to get 50 points each for every friend who joins.'
               }
               bonus={shareBonusOpen}
+              code={storyCode}
               onMessage={shareMessage}
               cancelLabel={tx.cancel}
               onShare={shareStory}
+              onStatus={shareStatus}
               onClose={() => setSharePreviewOpen(false)}
               onDismiss={() => setTimeout(openShareSheet, 150)}
             />
@@ -4097,18 +4356,28 @@ export default function HomeScreen() {
           />
         ) : null}
 
+        {statusTip ? (
+          <View style={styles.statusTip} pointerEvents="none">
+            <Text style={styles.statusTipTitle}>{lang === 'tr' ? "WhatsApp'ı seç, en üstte \"Durumum\"a dokun" : 'Pick WhatsApp, then tap "My status"'}</Text>
+            <Text style={styles.statusTipText}>{lang === 'tr' ? 'Davet linkin kopyalandı: açıklamaya yapıştır, katılan her arkadaş için ikinize de 50 puan.' : 'Your invite link is copied: paste it as the caption.'}</Text>
+          </View>
+        ) : null}
         <ShareTipOverlay
           rect={resultShown || noData ? shareTipRect : null}
           fg={fg}
           label={selected.mood ? tx.shareMood : tx.shareActivity}
           lang={lang}
+          variant={shareTipVariant}
+          bonus={shareTipBonus}
           onClose={closeShareTip}
           onShare={() => {
+            if (shareTipVariant === 'support') track('support_sheet_share', {});
             // İpucu penceresi tamamen kapanmadan paylaşım paneli açılırsa iOS paneli göstermiyor; kısa bekleme
             setShareTipRect(null);
             setTimeout(openSharePreview, 450);
           }}
         />
+        {TESTER ? tabBar : null}
       </SafeAreaView>
     );
   }
@@ -4116,6 +4385,9 @@ export default function HomeScreen() {
   const showDashboardEntry = activeCount !== null && activeCount >= DASHBOARD_THRESHOLD;
   const mainActivities = sortedActivities.filter((a) => !a.mood);
   const topThree = mainActivities.slice(0, 3);
+  // 1.6.9i: hızlı ilk an (Q grubu, henüz an seçilmemişken): ilk 5 an öne, gerisi "Tüm anlar" altında
+  const quickMode = quickAb === 'Q' && history.length === 0 && !showAllActs;
+  const quickFive = mainActivities.slice(0, 5);
   const moods = sortedActivities.filter((a) => a.mood);
   const showHeroCount = activeCount !== null && activeCount >= HERO_COUNT_THRESHOLD;
   const part = dayPart(lang);
@@ -4136,17 +4408,15 @@ export default function HomeScreen() {
 
   // ---- Alt menü ----
   const tabBottomSpace = TAB_BAR_HEIGHT + insets.bottom + SP.xxl;
-  const tabBar = (
-    <TabBar
-      active={tab}
-      onChange={switchTab}
-      lang={lang}
-      showFriends={FRIENDS_TAB_ENABLED}
-      showPolls={pollsVisible(lang)}
-      showBadges={pollsVisible(lang)}
-      bottomInset={insets.bottom}
-    />
-  );
+
+  if (tab === 'me' && meBadges) {
+    return (
+      <View style={styles.homeRoot}>
+        <BadgesTab lang={lang} topInset={insets.top} bottomSpace={tabBottomSpace} onOpenPolls={() => switchTab('polls')} onBack={() => setMeBadges(false)} />
+        {tabBar}
+      </View>
+    );
+  }
 
   if (tab === 'me') {
     const canReset =
@@ -4173,6 +4443,8 @@ export default function HomeScreen() {
           privacyUrl={PRIVACY_URLS[lang]}
           topInset={insets.top}
           bottomSpace={tabBottomSpace}
+          onOpenBadges={pollsVisible(lang) ? () => setMeBadges(true) : undefined}
+          weekHistory={history}
         />
         {tabBar}
       </View>
@@ -4187,7 +4459,7 @@ export default function HomeScreen() {
           lang={lang}
           topInset={insets.top}
           bottomSpace={tabBottomSpace}
-          showBadges={pollsVisible(lang)}
+          showBadges={false}
           onOpenNow={() => switchTab('now')}
           onOpenPolls={() => switchTab('polls')}
           bottomInset={insets.bottom}
@@ -4330,6 +4602,8 @@ export default function HomeScreen() {
                 </Text>
               </View>
             ) : null}
+            {/* 1.6.8a: şehrin havası (şehri kişi seçer, konum izni yok) */}
+            <WeatherLine lang={lang} />
             <View style={hs.chipRow}>
               <View style={[styles.momentChip, { marginTop: 0 }]}>
                 <Ionicons name="notifications-outline" size={15} color="#ffffff" />
@@ -4431,7 +4705,15 @@ export default function HomeScreen() {
                 ) : (
                   <View style={hs.lockTime}>
                     <Ionicons name="time-outline" size={13} color={SOFT} />
-                    <Text style={hs.lockTimeText}>{lang === 'tr' ? `${lockLeft} dk` : `${lockLeft} min`}</Text>
+                    <Text style={hs.lockTimeText}>
+                      {TESTER && lock
+                        ? lang === 'tr'
+                          ? `${Math.max(1, Math.floor((Date.now() - lock.startedAt) / 60000))} dk'dır`
+                          : `${Math.max(1, Math.floor((Date.now() - lock.startedAt) / 60000))} min`
+                        : lang === 'tr'
+                          ? `${lockLeft} dk`
+                          : `${lockLeft} min`}
+                    </Text>
                   </View>
                 )}
                 {lock ? (
@@ -4524,6 +4806,81 @@ export default function HomeScreen() {
               </Pressable>
             ) : null}
 
+            {/* 1.6.9k: dün verilen söz zamanı geldiyse */}
+            <PromiseDueCard
+              lang={lang}
+              style={{ marginTop: SP.md }}
+              onKept={(id) => {
+                const a = ACTIVITIES_BY_ID[id];
+                if (a) selectActivity(a);
+              }}
+            />
+            {/* 1.6.9l: Pazar akşamı "Haftan hazır" */}
+            <WeekReadyCard history={history} lang={lang} style={{ marginTop: SP.md }} onOpen={() => switchTab('me')} />
+            {/* 1.6.9k: hafta içi akşam "Mesai bitti mi?" */}
+            {ACTIVITIES_BY_ID['off_work'] ? (
+              <OffWorkCard
+                lang={lang}
+                style={{ marginTop: SP.md }}
+                onPick={() => {
+                  const a = ACTIVITIES_BY_ID['off_work'];
+                  if (a) selectActivity(a);
+                }}
+              />
+            ) : null}
+            {/* 1.6.9j: dünden bağ (bugün henüz an seçilmediyse) */}
+            {!lockVisible ? (
+              <YesterdayCard
+                history={history}
+                lang={lang}
+                style={{ marginTop: SP.md }}
+                onPick={(id) => {
+                  const a = ACTIVITIES_BY_ID[id];
+                  if (a) selectActivity(a);
+                }}
+              />
+            ) : null}
+            {quickMode ? (
+              <>
+                <View style={[styles.sectionHead, lockVisible && { marginTop: SP.md }]}>
+                  <Text style={styles.sectionHeadTitle}>{lang === 'tr' ? 'Şu an ne yapıyorsun?' : 'What are you doing right now?'}</Text>
+                  <Text style={styles.sectionHeadSub}>{lang === 'tr' ? 'Şu an en çok seçilenler. Birine dokun, yeter.' : 'Most picked right now. Just tap one.'}</Text>
+                </View>
+                <View style={styles.grid}>
+                  {quickFive.map((a, i) => {
+                    const wide = i === quickFive.length - 1 && i % 2 === 0;
+                    return (
+                      <StaggerIn key={a.id} delay={i * 30} style={wide ? styles.cardWrapWide : styles.cardWrap}>
+                        <PressableScale
+                          wrapStyle={styles.cardPress}
+                          style={styles.card}
+                          onPress={() => {
+                            track('quick_pick', { a: a.id, i });
+                            selectActivity(a);
+                          }}
+                        >
+                          <ActivityIcon activity={a} size={32} iconSize={18} />
+                          <Text style={styles.name} numberOfLines={2}>
+                            {activityName(a.id, lang)}
+                          </Text>
+                        </PressableScale>
+                      </StaggerIn>
+                    );
+                  })}
+                </View>
+                <Pressable
+                  onPress={() => {
+                    track('quick_all', {});
+                    setShowAllActs(true);
+                  }}
+                  style={({ pressed }) => [styles.quickAll, pressed && { opacity: 0.8 }]}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.quickAllText}>{lang === 'tr' ? `Tüm anlar (${ACTIVITIES.length}) ▾` : `All moments (${ACTIVITIES.length}) ▾`}</Text>
+                </Pressable>
+              </>
+            ) : (
+            <>
             <View style={[styles.sectionHead, lockVisible && { marginTop: SP.md }]}>
               <Text style={styles.sectionHeadTitle}>{tx.sectionTop}</Text>
               <Text style={styles.sectionHeadSub}>{tx.sectionTopSub}</Text>
@@ -4595,6 +4952,8 @@ export default function HomeScreen() {
                 );
               })}
             </View>
+            </>
+            )}
 
           </View>
         </ScrollView>
@@ -4711,6 +5070,8 @@ const styles = StyleSheet.create({
   newTag: { position: 'absolute', top: -6, right: 8, backgroundColor: '#F4B88A', borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1.5 },
   newTagText: { fontFamily: F.bold, fontSize: 9, color: LOGO_NAVY },
   topRow3: { flexDirection: 'row', gap: SP.sm },
+  quickAll: { alignSelf: 'center', marginTop: SP.lg, paddingVertical: 10, paddingHorizontal: 18, borderRadius: 999, borderWidth: 1.5, borderColor: '#D6DAE6', backgroundColor: '#ffffff' },
+  quickAllText: { fontFamily: F.bold, fontSize: 14, color: '#2F3447' },
   topCardWrap: { flex: 1 },
   topCard: {
     height: 96, // 1.5.6: üç kart eşit boyda; ikon üstte sabit, ad altında (tek ya da iki satır)
@@ -4918,6 +5279,9 @@ const styles = StyleSheet.create({
   },
   primaryActionText: { fontFamily: F.medium, fontSize: FS.md, color: '#ffffff' },
   secondAction: { backgroundColor: '#F0F1F4', marginTop: SP.sm + 2 },
+  statusTip: { position: 'absolute', left: 20, right: 20, top: '38%', backgroundColor: '#0F2A52', borderRadius: 20, padding: 18, alignItems: 'center' },
+  statusTipTitle: { fontFamily: 'DMSans_700Bold', fontSize: 17, color: '#ffffff', textAlign: 'center' },
+  statusTipText: { fontFamily: 'DMSans_500Medium', fontSize: 13.5, color: '#C7D2FE', textAlign: 'center', marginTop: 6, lineHeight: 19 },
   secondaryAction: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -5174,6 +5538,21 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   storyBrandText: { fontFamily: F.bold, fontSize: 12.5, color: '#ffffff' },
+  // 166o: davet kodu kutusu (sağ alt)
+  storyCode: {
+    position: 'absolute',
+    right: 30,
+    bottom: 70,
+    alignItems: 'center',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: STORY_ACCENT,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  storyCodeLabel: { fontFamily: F.medium, fontSize: 10.5, color: 'rgba(255,255,255,0.75)' },
+  storyCodeText: { marginTop: 1, fontFamily: F.bold, fontSize: 22, letterSpacing: 3, color: STORY_ACCENT },
 
   // Paylaşım önizleme paneli
   sheetBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(10,20,30,0.45)' },

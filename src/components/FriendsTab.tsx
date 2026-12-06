@@ -24,6 +24,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { SearchBox, SEARCH_MIN, nameMatches } from '@/components/SearchBox';
+import { getFriendsMedia, mediaLine, type FriendsMedia } from '@/lib/media';
 import { StatusBar } from 'expo-status-bar';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
@@ -130,7 +132,7 @@ const T = {
     moodHidden: 'Ruh halini gizli tutuyor',
     same: 'Seninle aynı',
     muted: 'Sessizde',
-    count: (n: number) => `${n} / ${FRIEND_LIMIT}`,
+    count: (n: number) => (n > FRIEND_LIMIT ? `${n}` : `${n} / ${FRIEND_LIMIT}`), // 1.6.6z: sınırı aşan (ekip) hesapta "179 / 50" yazmasın
     loadError: 'Liste yüklenemedi. Aşağı çekip yenile.',
     mute: 'Bildirimlerini sessize al',
     unmute: 'Sessizden çıkar',
@@ -288,7 +290,7 @@ const T = {
     moodHidden: 'Keeps their mood private',
     same: 'Same as you',
     muted: 'Muted',
-    count: (n: number) => `${n} / ${FRIEND_LIMIT}`,
+    count: (n: number) => (n > FRIEND_LIMIT ? `${n}` : `${n} / ${FRIEND_LIMIT}`), // 1.6.6z: sınırı aşan (ekip) hesapta "179 / 50" yazmasın
     loadError: "Couldn't load the list. Pull down to refresh.",
     mute: 'Mute notifications',
     unmute: 'Unmute',
@@ -460,6 +462,8 @@ export function FriendsTab({
   const [fmNotify, setFmNotifyState] = useState(true);
   const [pending, setPending] = useState<Record<string, number>>({});
   const [threads, setThreads] = useState<FmsgThreadRow[]>([]); // 1.6.4c: yeni mesajlı sohbetler en üstte
+  const [q, setQ] = useState(''); // 1.6.7f: arkadaş arama
+  const [media, setMedia] = useState<FriendsMedia | null>(null); // 1.6.8f: arkadaşların izlediği / dinlediği
   // Sor
   const [asked, setAsked] = useState<Record<string, number>>({});
   const [askingId, setAskingId] = useState<string | null>(null);
@@ -504,24 +508,17 @@ export function FriendsTab({
       const [all, pend, th] = await Promise.all([getFriends(), getFriendMsgState(), getFriendThreads(), loadFmsgCatalog()]);
       // 1.6.4y: Ekip hesabında sadece otomatik mesaj gitmiş yeni kullanıcılar arkadaş listesinde görünmez (Mesajlar › Ekip kutusu)
       const boxIds = new Set((th ?? []).filter((r) => r.box).map((r) => r.friend));
-      // 1.6.5j: son sohbet edilenler hep en üstte (an seçmemiş olsalar bile); sohbeti olmayanlar sunucu sırasıyla
-      const lastChat = new Map<string, number>();
-      for (const r of th ?? []) {
-        const t = Date.parse(r.at);
-        if (Number.isFinite(t)) lastChat.set(r.friend, t);
-      }
       const list = all
         .filter((f) => !boxIds.has(f.id))
         .map((f, i) => ({ f, i }))
-        // 1.6.5o: önce şu an bir anda olanlar, sonra diğerleri; iki grubun içinde son sohbet edilen üstte
-        .sort(
-          (x, y) =>
-            Number(!!y.f.activityId) - Number(!!x.f.activityId) ||
-            (lastChat.get(y.f.id) ?? 0) - (lastChat.get(x.f.id) ?? 0) ||
-            x.i - y.i
-        )
+        // 1.6.5o: önce şu an bir anda olanlar, sonra diğerleri
+        // 1.6.7f: iki grubun içinde son giren üstte (sunucu sırası: an başlangıcı / son giriş)
+        .sort((x, y) => Number(!!y.f.activityId) - Number(!!x.f.activityId) || x.i - y.i)
         .map((x) => x.f);
       setFriends(list);
+      getFriendsMedia()
+        .then((m) => m && setMedia(m))
+        .catch(() => {});
       const att: Record<string, number> = { ...pend };
       for (const id of boxIds) delete att[id];
       for (const r of th ?? []) if (!r.box && r.unseen > 0) att[r.friend] = Math.max(att[r.friend] ?? 0, r.unseen);
@@ -533,7 +530,9 @@ export function FriendsTab({
       // 1.6.4b: yalnızca son 2 günde kurulan arkadaşlıklar (telefondaki "görüldü" listesi eksik kalınca
       // eski bir arkadaş "yeni" diye çıkıyordu)
       const recent = (f: { since: string | null }) => !!f.since && Date.now() - new Date(f.since).getTime() < 2 * 86400000;
-      const add = list.filter((f) => fresh.includes(f.id) && recent(f));
+      // 1.6.6z: ekip hesabında (sınırı aşan tek hesap) her gün onlarca hoş geldin arkadaşlığı gelir; kutlama kartı çıkmaz
+      const teamAcct = list.length > FRIEND_LIMIT;
+      const add = teamAcct ? [] : list.filter((f) => fresh.includes(f.id) && recent(f));
       if (add.length) {
         setNewFriends((cur) => [...cur.filter((c) => !fresh.includes(c.id)), ...add]);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -968,6 +967,7 @@ export function FriendsTab({
   }
 
   const list = friends ?? [];
+  const shown = q ? list.filter((f) => nameMatches(f.name, q)) : list; // 1.6.7f
   const newThreads = threads.filter((th) => threadNew(th) > 0 && list.some((x) => x.id === th.friend));
   const activeInvite = invites.find((i) => i.expiresAt > Date.now()) ?? null;
 
@@ -1309,18 +1309,24 @@ export function FriendsTab({
         ) : (
           <>
           <AvatarNudge lang={lang} />
-          {list.map((f, idx) => {
+          {list.length > SEARCH_MIN ? (
+            <SearchBox value={q} onChange={setQ} placeholder={(lang as string) === 'tr' ? 'Arkadaşlarında ara' : 'Search friends'} />
+          ) : null}
+          {q && !shown.length ? (
+            <Text style={styles.lead}>{(lang as string) === 'tr' ? `“${q}” adında arkadaş bulunamadı.` : `No friend named “${q}”.`}</Text>
+          ) : null}
+          {shown.map((f, idx) => {
             const info = f.activityId ? activityInfo(f.activityId) : null;
             const same = !!f.activityId && f.activityId === myActivityId;
             const isMuted = mutes.includes(f.id);
             // 1.6.5o: "ŞU AN ANDA · N" ve "DİĞERLERİ" başlıkları
-            const activeN = list.filter((x) => !!x.activityId).length;
+            const activeN = shown.filter((x) => !!x.activityId).length;
             const head =
               idx === 0 && f.activityId
                 ? (lang as string) === 'tr'
                   ? `ŞU AN ANDA · ${activeN}`
                   : `IN A MOMENT NOW · ${activeN}`
-                : activeN > 0 && !f.activityId && !!list[idx - 1]?.activityId
+                : activeN > 0 && !f.activityId && !!shown[idx - 1]?.activityId
                   ? (lang as string) === 'tr'
                     ? 'DİĞERLERİ'
                     : 'OTHERS'
@@ -1370,6 +1376,17 @@ export function FriendsTab({
                       {f.moodHidden ? t.moodHidden : t.noMoment}
                     </Text>
                   )}
+                  {(() => {
+                    // 1.6.8f: izlediği / dinlediği (arkadaşlarına açtıysa) ve "aynı şey" vurgusu
+                    const ml = mediaLine(media, f.id, lang === 'tr');
+                    if (!ml) return null;
+                    return (
+                      <Text style={styles.mediaLine} numberOfLines={1}>
+                        {ml.text}
+                        {ml.same ? <Text style={styles.mediaSame}>{`  ${ml.same}`}</Text> : null}
+                      </Text>
+                    );
+                  })()}
                 </View>
                 {same ? (
                   <View style={styles.samePill}>
@@ -1911,6 +1928,8 @@ const styles = StyleSheet.create({
   qrText: { fontFamily: F.bold, fontSize: 14, color: '#FFFFFF' },
   leadRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
   addRow: { flexDirection: 'row', gap: 10 },
+  mediaLine: { fontFamily: F.medium, fontSize: 13, color: '#3D4160' },
+  mediaSame: { fontFamily: F.bold, color: '#4F46E5' },
   addBtn: {
     flex: 1,
     flexDirection: 'row',

@@ -245,6 +245,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
   const [askNotif, setAskNotif] = useState<'no' | 'ask' | 'ok'>('no');
   const [ab, setAb] = useState<NotifAb>('X'); // 1.6.6k: bildirim izni A/B
   const [tier, setTier] = useState<TierId | null>(null);
+  const [shareCode, setShareCode] = useState<string | null>(null); // 166o: kartta davet kodu
   const [selam, setSelam] = useState<SelamSummary | null>(null);
   // 1.5.4: Tahmin Oyunu sonucu
   const [prediction, setPrediction] = useState<string | null>(null);
@@ -301,15 +302,10 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
             setAskNotif('ok');
             return;
           }
+          // 1.6.8e: canlı sonuçta izin istenmez (7 günde 561 gösterim, 7 izin: %1). İzin, cevap beklenen anlarda sorulur
+          // (tepki/selam bıraktıktan sonra, oyun daveti, arkadaşlık, Günün Sorusu adımı).
           const g = await getNotifAb().catch(() => 'X' as NotifAb);
           setAb(g);
-          // 1.6.6k: B grubunda an kartında "Şimdi değil" dendiyse aynı gün burada tekrar sorulmaz
-          if (g === 'B' && (await ctxDeclinedRecently().catch(() => false))) return;
-          if (await canAskNotif()) {
-            setAskNotif('ask');
-            noteNotifAsk().catch(() => {});
-            track('notif_ask_shown', { source: 'live', ab: g });
-          }
         })
         .catch(() => {});
     }
@@ -429,6 +425,17 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
     setSharing(true);
     Haptics.selectionAsync().catch(() => {});
     try {
+      // 166o: davet kodu kartta görünsün (görünen adı olan kişide); yakalamadan önce bir kare beklenir
+      if (!shareCode) {
+        try {
+          const link = await shareLink();
+          const c = link.invite ? /[?&]c=([A-Z0-9]{4})/.exec(link.url)?.[1] ?? null : null;
+          if (c) {
+            setShareCode(c);
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        } catch {}
+      }
       const scale = Platform.OS === 'ios' ? PixelRatio.get() : 1;
       const uri = await captureRef(shareRef, {
         format: 'jpg',
@@ -463,6 +470,7 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
             live={live}
             lang={lang}
             tier={tier}
+            code={shareCode}
           />
         </View>
 

@@ -64,6 +64,7 @@ import { loadMe, Me, onProfileChanged } from '@/lib/me';
 import { setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import { searchUniversities, UNIVERSITY_OTHER } from '@/lib/universities';
 import { track } from '@/lib/analytics';
+import { claimPromptSlot } from '@/lib/firstVisit';
 
 const F = { regular: 'DMSans_400Regular', medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
@@ -241,6 +242,8 @@ export function CampusLeagueHost() {
 
     // 1) 2. girişte öğrenci sorusu
     if (await shouldAskStudent(opens)) {
+      // 1.6.6p: ilk gün sorulmaz; sonra açılış başına en fazla bir "ara ara" kartı
+      if (!(await claimPromptSlot('student'))) return;
       whenOverlayFree(() => {
         if (!busyRef.current) {
           track('student_prompt', { answer: 'shown' });
@@ -252,6 +255,7 @@ export function CampusLeagueHost() {
 
     // 1.5.3: "Evet" deyip okul seçmeden çıkana bir kez daha, doğrudan okul seçimi
     if (await shouldReaskSchool()) {
+      if (!(await claimPromptSlot('student'))) return;
       whenOverlayFree(() => {
         if (!busyRef.current) {
           markReasked().catch(() => {});

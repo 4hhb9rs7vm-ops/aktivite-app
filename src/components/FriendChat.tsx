@@ -9,8 +9,10 @@ import type { Lang } from '@/lib/i18n';
 import type { Friend } from '@/lib/friends';
 import { Avatar } from '@/components/QrSheet';
 import { NotifNudge } from '@/components/NotifNudge';
+import { getFriendsMedia, mediaLine, type FriendsMedia } from '@/lib/media';
 import { GameCard, GameMenu } from '@/components/GameCard';
 import { track } from '@/lib/analytics';
+import { onChatPush, setOpenChatFriend } from '@/lib/notifications';
 import { GAME_COLORS, GAME_META, LEVELS, getGames, inviteGame, levelOf, type GameKind, type GamesState } from '@/lib/games';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { notifyInboxChanged } from '@/lib/inbox';
@@ -92,6 +94,7 @@ const TEXT = {
       closed: 'Bu kişi şu an mesaj almıyor.',
       not_now: 'Bu mesaj şu an gönderilemiyor.',
       limit: 'Bugünlük mesaj hakkın doldu.',
+      need_moment: '⚡ Yeni sohbet için önce anını seç.',
       network: 'Bağlantı yok, biraz sonra tekrar dene.',
     } as Record<FmsgSendError, string>,
   },
@@ -132,6 +135,7 @@ const TEXT = {
       closed: "This person isn't taking messages right now.",
       not_now: "This message can't be sent right now.",
       limit: "You've used today's messages.",
+      need_moment: '⚡ Pick your moment first to start a chat.',
       network: 'No connection, try again a bit later.',
     } as Record<FmsgSendError, string>,
   },
@@ -197,9 +201,11 @@ export function FriendChat(p: Props) {
   const tx = (lang as string) === 'tr' ? TEXT.tr : TEXT.en;
   const tr = (lang as string) === 'tr';
   const [cat, setCat] = useState<FmsgDef[]>([]);
+  const [media, setMedia] = useState<FriendsMedia | null>(null); // 1.6.8f
   const [th, setTh] = useState<FmsgThread | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [momentNudge, setMomentNudge] = useState(false); // 1.6.6w
   const [tab, setTab] = useState<string>('now'); // 1.6.6i: 'now' | kategori id | 'search'
   const [moreOpen, setMoreOpen] = useState(false);
   // 1.6.6h: mesaj deposu araması
@@ -253,6 +259,23 @@ export function FriendChat(p: Props) {
   const [gameMsg, setGameMsg] = useState<string | null>(null);
   const [levelUp, setLevelUp] = useState<string | null>(null);
   const [gameNudge, setGameNudge] = useState(false); // 1.6.5r: davet gidince bildirim sorusu
+  // 1.6.9f: biten oyunlar "Kapat" ile sohbetten kalkar (yalnız bu cihazda)
+  const [closedGames, setClosedGames] = useState<number[]>([]);
+  useEffect(() => {
+    AsyncStorage.getItem('games_closed_v1')
+      .then((raw) => {
+        const v = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(v)) setClosedGames(v.filter((x) => typeof x === 'number'));
+      })
+      .catch(() => {});
+  }, []);
+  const closeGame = useCallback((id: number) => {
+    setClosedGames((prev) => {
+      const next = [...prev.filter((x) => x !== id), id].slice(-200);
+      AsyncStorage.setItem('games_closed_v1', JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
   // 1.6.5n: destek sohbeti
   const [sup, setSup] = useState<SupportState | null>(null);
   const [supText, setSupText] = useState('');
@@ -304,6 +327,7 @@ export function FriendChat(p: Props) {
     setSheetFor(null);
     setMoreOpen(false);
     setShowMiss(false);
+    setMomentNudge(false);
     setMatchHidden(true);
     {
       const mk = `match_${friend.id}_${new Date().toISOString().slice(0, 10)}`;
@@ -335,6 +359,13 @@ export function FriendChat(p: Props) {
     // 1.6.4c: sohbet açıldı, okunmadı sayısı sıfırlansın
     const fid = friend.id;
     markThreadSeen(fid).then(() => notifyInboxChanged());
+    // 1.6.6u: bu kişiden bildirim gelince banner yerine sohbet anında yenilenir
+    setOpenChatFriend(fid);
+    const offPush = onChatPush((id) => {
+      if (id !== fid) return;
+      reload().then(() => markThreadSeen(fid));
+      loadGames();
+    });
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
         reload().then(() => markThreadSeen(fid));
@@ -345,6 +376,8 @@ export function FriendChat(p: Props) {
     return () => {
       alive.current = false;
       sub.remove();
+      offPush();
+      setOpenChatFriend(null);
       markThreadSeen(fid).then(() => notifyInboxChanged()); // açıkken gelenler de okunmuş sayılsın
     };
   }, [visible, friend, reload, loadGames, loadSupport]);
@@ -417,6 +450,18 @@ export function FriendChat(p: Props) {
     }, 1400);
     return () => clearTimeout(t);
   }, [q, moreOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 1.6.8f: arkadaşın izlediği / dinlediği (açtıysa)
+  useEffect(() => {
+    if (!friend) return;
+    let alive = true;
+    getFriendsMedia()
+      .then((m) => alive && setMedia(m))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [friend?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!friend) return null;
   const f = friend;
@@ -591,6 +636,8 @@ export function FriendChat(p: Props) {
       return;
     }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    // 1.6.6w: cevap serbest; bugün an seçmediyse nazik hatırlatma (tek dokunuşla Şu An'a)
+    if (th && !th.pickedToday && !f.official && p.onGoNow && !r.pick) setMomentNudge(true);
     if (r.pick) {
       // "Birlikte yapalım"a evet: senin anın seçilir
       p.onClose();
@@ -661,6 +708,15 @@ export function FriendChat(p: Props) {
             ) : (
               <Text style={styles.statusMuted}>{tx.noMoment}</Text>
             )}
+            {(() => {
+              const ml = mediaLine(media, f.id, tr);
+              return ml ? (
+                <Text style={styles.status} numberOfLines={1}>
+                  {ml.text}
+                  {ml.same ? `  ${ml.same}` : ''}
+                </Text>
+              ) : null;
+            })()}
           </View>
           {/* 1.6.5l: her zaman görünen oyun butonu */}
           {!f.official ? (
@@ -905,9 +961,19 @@ export function FriendChat(p: Props) {
               <Text style={styles.levelUpText}>{levelUp}</Text>
             </Pressable>
           ) : null}
-          {games?.games.map((g) => (
-            <GameCard key={g.id} game={g} friendId={f.id} name={name} lang={lang} onChanged={loadGames} />
-          ))}
+          {games?.games
+            .filter((g) => !(g.status === 'done' && closedGames.includes(g.id)))
+            .map((g) => (
+              <GameCard
+                key={g.id}
+                game={g}
+                friendId={f.id}
+                name={name}
+                lang={lang}
+                onChanged={loadGames}
+                onClose={g.status === 'done' ? () => closeGame(g.id) : undefined}
+              />
+            ))}
         </ScrollView>
 
         <View style={[styles.comp, { paddingBottom: 12 + p.bottomInset }]}>
@@ -985,6 +1051,21 @@ export function FriendChat(p: Props) {
                 <Text style={styles.supLeft}>{tr ? `${sup.left} mesaj hakkın var · en fazla 500 karakter` : `${sup.left} messages left · up to 500 characters`}</Text>
               ) : null}
             </View>
+          ) : null}
+          {momentNudge && !needMoment && th && !th.pickedToday ? (
+            <Pressable
+              onPress={() => {
+                setMomentNudge(false);
+                track('chat_moment_nudge', { action: 'pick' });
+                goPickMoment();
+              }}
+              style={styles.momentNudge}
+              accessibilityRole="button"
+            >
+              <Text style={styles.momentNudgeText} numberOfLines={2}>
+                {tr ? `⚡ Sen şu an ne yapıyorsun? Anını seç, ${name} da görsün ›` : `⚡ What are you doing now? Pick your moment so ${name} sees it ›`}
+              </Text>
+            </Pressable>
           ) : null}
           {needMoment ? (
             <View style={styles.gate}>
@@ -1372,6 +1453,8 @@ function PopEmoji({ e }: { e: string }) {
 }
 
 const styles = StyleSheet.create({
+  momentNudge: { backgroundColor: '#EEF0FF', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, marginBottom: 8 },
+  momentNudgeText: { fontFamily: 'DMSans_700Bold', fontSize: 13, color: '#3730A3' },
   matchCard: { marginHorizontal: 12, marginTop: 8, backgroundColor: '#FFF7ED', borderRadius: 16, padding: 12, borderWidth: 1, borderColor: '#FED7AA' },
   matchTitle: { flex: 1, fontFamily: F.bold, fontSize: 13.5, color: '#9A3412' },
   matchRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },

@@ -22,6 +22,7 @@ type Props = {
   live?: boolean; // 1.5.9: gün içinde paylaşılan kart ("şu ana kadar", kesin sonuç değil)
   lang: Lang;
   tier?: TierId | null; // üyelik rozeti varsa kart çerçeveli olur
+  code?: string | null; // 166o: davet kodu kutusu
 };
 
 // Üyeliğe göre çerçeve rengi
@@ -46,6 +47,7 @@ const TEXT = {
     picked: 'Benim cevabım',
     ask: 'Sen hangi kulüptesin?',
     askPlain: 'Sen ne cevap verirdin?',
+    codeLabel: 'Beni ekle',
   },
   en: {
     label: 'Question of the Day',
@@ -58,11 +60,12 @@ const TEXT = {
     picked: 'My answer',
     ask: 'Which club are you in?',
     askPlain: 'What would you answer?',
+    codeLabel: 'Add me',
   },
 };
 
 export const StoryShareCard = forwardRef<View, Props>(function StoryShareCard(
-  { theme, artSvg, question, dateLabel, club, option, pct, live = false, lang, tier = null },
+  { theme, artSvg, question, dateLabel, club, option, pct, live = false, lang, tier = null, code = null },
   ref
 ) {
   const t = THEMES[theme];
@@ -131,8 +134,25 @@ export const StoryShareCard = forwardRef<View, Props>(function StoryShareCard(
       <View style={{ flex: 1 }} />
 
       <View style={[styles.bottom, { borderTopColor: t.line }]}>
-        <Text style={[styles.ask, { color: t.fg }, live && styles.askLive]}>{live ? tx.askLive : club ? tx.ask : tx.askPlain}</Text>
-        <Text style={[styles.handle, { color: t.soft }]}>@suan.app</Text>
+        {code ? (
+          <>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={[styles.ask, { color: t.fg }, live && styles.askLiveCode]} numberOfLines={2}>
+                {live ? tx.askLive : club ? tx.ask : tx.askPlain}
+              </Text>
+              <Text style={[styles.handle, { color: t.soft, marginTop: 3 }]}>@suan.app</Text>
+            </View>
+            <View style={[styles.codeBox, { borderColor: theme === 'navy' ? '#F4B88A' : t.accent }]}>
+              <Text style={[styles.codeLabel, { color: t.soft }]}>{tx.codeLabel}</Text>
+              <Text style={[styles.codeText, { color: theme === 'navy' ? '#F4B88A' : t.fg }]}>{code}</Text>
+            </View>
+          </>
+        ) : (
+          <>
+            <Text style={[styles.ask, { color: t.fg }, live && styles.askLive]}>{live ? tx.askLive : club ? tx.ask : tx.askPlain}</Text>
+            <Text style={[styles.handle, { color: t.soft }]}>@suan.app</Text>
+          </>
+        )}
       </View>
     </View>
   );
@@ -249,5 +269,24 @@ const styles = StyleSheet.create({
   handle: {
     fontFamily: F.bold,
     fontSize: 13,
+  },
+  askLiveCode: {
+    fontSize: 18,
+  },
+  codeBox: {
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  codeLabel: {
+    fontFamily: F.bold,
+    fontSize: 10,
+  },
+  codeText: {
+    fontFamily: F.bold,
+    fontSize: 20,
+    letterSpacing: 2.5,
   },
 });

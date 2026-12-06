@@ -24,6 +24,7 @@ export type CatActivity = {
   // 1.6.4r: listede görünme saatleri (İstanbul saati değil, telefonun saati). null: her zaman. Ör. Uyuyorum 21–05
   fromH?: number | null;
   toH?: number | null;
+  also: string[]; // 1.6.7: başka gruplarda da görünsün (ör. spor hem Evde hem Dışarıda)
 };
 // 1.6.3: cevap seçeneği de saate/güne bağlı olabilir (yalnızca tepki cevaplarında kullanılır)
 export type CatOption = { key: string; tr: string; en: string; fromH?: number | null; toH?: number | null; dows?: number[] | null };
@@ -124,6 +125,7 @@ export function sanitizeCatalog(d: any): Catalog | null {
       lockMin: Number(a.lock_min) >= 5 && Number(a.lock_min) <= 120 ? Number(a.lock_min) : 30,
       fromH: typeof a.from_h === 'number' && a.from_h >= 0 && a.from_h <= 24 ? a.from_h : null,
       toH: typeof a.to_h === 'number' && a.to_h >= 0 && a.to_h <= 24 ? a.to_h : null,
+      also: Array.isArray(a.also) ? a.also.map(String).filter((g: string) => groupIds.has(g)) : [],
     });
   }
   const subs: CatSub[] = [];

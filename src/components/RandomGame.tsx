@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openTabFromNotification } from '@/lib/ask';
 import { openChatFromNotification } from '@/lib/friendMsgs';
 import { track } from '@/lib/analytics';
+import { isFirstDay, whenFriendAskDone } from '@/lib/firstVisit';
 import { momentLabel } from '@/lib/inbox';
 import {
   GAME_COLORS,
@@ -24,9 +25,12 @@ import {
   gameReact,
   GAME_EMOJIS,
   randomBot,
+  botTakeover,
+  takeoverWaitSec,
   randomCancel,
   randomFind,
   randomRematch,
+  inviteGame,
   type GameKind,
   type RandomError,
   type RandomGame,
@@ -35,6 +39,7 @@ import {
 import { GameCard } from '@/components/GameCard';
 import { NotifNudge } from '@/components/NotifNudge';
 import { FriendProfileSheet } from '@/components/FriendProfileSheet';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
@@ -188,7 +193,8 @@ export function RandomToast({ lang, onceKey, needWaiting = false, delay = 7000 }
   useEffect(() => {
     let alive = true;
     if (toastShown.has(onceKey)) return;
-    const t = setTimeout(async () => {
+    let cancelWait = () => {};
+    const run = async () => {
       const r = await getRandomState();
       if (!alive || !r) return;
       const busy = !!r.queued || r.games.some((g) => g.status === 'active');
@@ -202,10 +208,24 @@ export function RandomToast({ lang, onceKey, needWaiting = false, delay = 7000 }
       setShow(true);
       track('rgame_toast', { waiting: waitingN, mode: needWaiting ? 'open' : 'pick' });
       Animated.spring(y, { toValue: 0, useNativeDriver: true, friction: 8 }).start();
-    }, delay); // 1.6.6n: an seçince 2 sn → 7 sn (önce oranını görsün)
+    };
+    // 1.6.6n: an seçince 2 sn → 7 sn (önce oranını görsün)
+    // 1.6.6p: ilk gün arkadaşlık kartı (açık davet / ilk arkadaş) cevaplanmadan oyun teklifi çıkmaz
+    const t = setTimeout(async () => {
+      if (!alive) return;
+      if (await isFirstDay().catch(() => false)) {
+        if (!alive) return;
+        cancelWait = whenFriendAskDone(() => {
+          if (alive) setTimeout(() => alive && run().catch(() => {}), 1500);
+        });
+        return;
+      }
+      run().catch(() => {});
+    }, delay);
     return () => {
       alive = false;
       clearTimeout(t);
+      cancelWait();
     };
   }, [y, onceKey, needWaiting, delay]);
   useEffect(() => {
@@ -295,6 +315,8 @@ export function RandomGameSheet({
   const [moved, setMoved] = useState(false);
   const [nowTs, setNowTs] = useState(Date.now());
   const [rxMuted, setRxMuted] = useState(false); // 1.6.6g: rakibin emoji tepkilerini sustur (bu açılış)
+  const [invited, setInvited] = useState<Record<number, boolean>>({}); // 1.6.9g: rövanş daveti gitti
+  const [gg, setGg] = useState<Record<number, boolean>>({}); // 1.6.9j: "İyi oyundu" bırakıldı
   const alive = useRef(true);
 
   const load = useCallback(async () => {
@@ -330,7 +352,16 @@ export function RandomGameSheet({
   }, [visible, startKind, find, load]);
 
   // Canlı: oyun ya da arama varken 4 sn, yoksa durur
-  const live = !!st && (!!st.queued || st.games.some((g) => g.status === 'active' || (g.status === 'done' && g.remMe && !g.friends)));
+  // 1.6.9g: biten oyunda rakibin rövanş isteği gelebilir: bitişten sonraki 10 dk boyunca da canlı
+  const live =
+    !!st &&
+    (!!st.queued ||
+      st.games.some(
+        (g) =>
+          g.status === 'active' ||
+          (g.status === 'done' && g.remMe && !g.friends) ||
+          (g.status === 'done' && !g.bot && !g.friends && g.remMe === null && g.remThem !== false && Date.now() - (Date.parse(g.updatedAt) || 0) < 10 * 60 * 1000)
+      ));
   const botLive = !!st && st.games.some((g) => g.bot && g.status === 'active');
   useEffect(() => {
     if (!visible || !live) return;
@@ -346,6 +377,26 @@ export function RandomGameSheet({
     const t = setInterval(() => setNowTs(Date.now()), 5000);
     return () => clearInterval(t);
   }, [visible, st?.queued]);
+
+  // 1.6.6q: rakip hamle yapmıyorsa geçen süreyi say (botla devam teklifi için)
+  const waitingOpp = !!st && st.games.some((g) => g.status === 'active' && !g.bot && !g.myTurn);
+  useEffect(() => {
+    if (!visible || !waitingOpp) return;
+    setNowTs(Date.now());
+    const t = setInterval(() => setNowTs(Date.now()), 5000);
+    return () => clearInterval(t);
+  }, [visible, waitingOpp]);
+  const [waitMore, setWaitMore] = useState<Record<number, number>>({}); // "Biraz daha bekle": bu zamana kadar sorma
+  async function takeOver(g: RandomGame, sec: number) {
+    if (busy) return;
+    Haptics.selectionAsync().catch(() => {});
+    setBusy(`take:${g.id}`);
+    const ok = await botTakeover(g.id);
+    if (!alive.current) return;
+    setBusy(null);
+    track('rgame_takeover', { kind: g.kind, sec, ok });
+    load();
+  }
 
   // 1.6.6c: Şu An Bot'u ile oyna
   async function playBot(k: GameKind, src: string) {
@@ -395,6 +446,12 @@ export function RandomGameSheet({
       setErr(r.error);
     } else if (r.friends) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      // 1.6.9g: arkadaş olunca rövanş davetini hemen gönder (sohbette "Kabul et" ile başlar)
+      if (r.friend) {
+        const inv = await inviteGame(r.friend, g.kind);
+        track('rgame_rematch_invite', { kind: g.kind, ok: inv.ok, error: inv.ok ? null : inv.error });
+        if (inv.ok && alive.current) setInvited((m) => ({ ...m, [g.id]: true }));
+      }
     }
     load();
   }
@@ -402,7 +459,7 @@ export function RandomGameSheet({
   const games = st?.games ?? [];
   const activeGame = games.find((g) => g.status === 'active') ?? null;
   const waitedSec = st?.queuedSince ? Math.max(0, Math.round((nowTs - st.queuedSince) / 1000)) : 0;
-  const showBotOffer = !!st?.queued && !activeGame && waitedSec >= 20; // 1.6.6n: 60 sn → 20 sn
+  const showBotOffer = !!st?.queued && !activeGame && waitedSec >= 15; // 1.6.6n: 60 sn → 20 sn · 1.6.9e: 15 sn
   const oppLine = (g: RandomGame) =>
     g.bot ? (tr ? "🤖 Şu An Bot'u" : '🤖 Şu An Bot') : g.friends && g.friendName ? g.friendName : g.oppAct ? `${tr ? 'Rakip' : 'Opponent'} · ${momentLabel(g.oppAct, lang)}` : tr ? 'Rakip' : 'Opponent';
 
@@ -523,9 +580,47 @@ export function RandomGameSheet({
                   tr={tr}
                   muted={rxMuted}
                   onMute={() => setRxMuted((m) => !m)}
-                  onSent={() => load()}
+                  onSent={() => {
+                    setGg((m) => ({ ...m, [g.id]: true }));
+                    load();
+                  }}
                 />
               ) : null}
+              {(() => {
+                if (g.status !== 'active' || g.bot || g.myTurn) return null;
+                const idle = Math.round((nowTs - (Date.parse(g.updatedAt) || nowTs)) / 1000);
+                const need = takeoverWaitSec(g, nowTs);
+                if (idle < need || (waitMore[g.id] ?? 0) > nowTs) return null;
+                return (
+                  <View style={s.botBox}>
+                    <Text style={s.botTitle}>{tr ? 'Rakibin ayrılmış gibi görünüyor ⏳' : 'Your opponent seems to have left ⏳'}</Text>
+                    <Text style={s.botSub}>
+                      {tr
+                        ? "İstersen oyun kaldığı yerden Şu An Bot'u ile devam etsin."
+                        : 'If you like, the game can continue with Şu An Bot from where it is.'}
+                    </Text>
+                    <Pressable
+                      onPress={() => takeOver(g, idle)}
+                      disabled={busy !== null}
+                      style={({ pressed }) => [s.botBtn, pressed && { opacity: 0.85 }]}
+                      accessibilityRole="button"
+                    >
+                      {busy === `take:${g.id}` ? <ActivityIndicator color="#ffffff" /> : <Text style={s.btnText}>{tr ? '🤖 Botla devam et' : '🤖 Continue with the bot'}</Text>}
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        track('rgame_takeover_wait', { kind: g.kind, sec: idle });
+                        setWaitMore((w) => ({ ...w, [g.id]: Date.now() + 60000 }));
+                      }}
+                      hitSlop={8}
+                      style={{ alignSelf: 'center', marginTop: 10 }}
+                      accessibilityRole="button"
+                    >
+                      <Text style={s.link}>{tr ? 'Biraz daha bekle' : 'Wait a bit more'}</Text>
+                    </Pressable>
+                  </View>
+                );
+              })()}
               {g.status === 'active' && !g.myTurn && moved && !g.bot ? (
                 <NotifNudge
                   id="rgame:turn"
@@ -559,7 +654,15 @@ export function RandomGameSheet({
                   {g.friends ? (
                     <>
                       <Text style={s.cardTitle}>{tr ? `🎉 Arkadaş oldunuz: ${g.friendName ?? ''}` : `🎉 You're friends now: ${g.friendName ?? ''}`}</Text>
-                      <Text style={s.sub}>{tr ? 'Rövanşı sohbetten başlat.' : 'Start the rematch from the chat.'}</Text>
+                      <Text style={s.sub}>
+                        {invited[g.id]
+                          ? tr
+                            ? 'Rövanş davetin gitti 🔔 Sohbette kabul edince başlar.'
+                            : 'Rematch invite sent 🔔 It starts when they accept in the chat.'
+                          : tr
+                            ? 'Rövanşı sohbetten başlat.'
+                            : 'Start the rematch from the chat.'}
+                      </Text>
                       {g.friendId ? (
                         <Pressable
                           onPress={() => {
@@ -581,20 +684,90 @@ export function RandomGameSheet({
                       <Text style={s.sub}>
                         {tr ? 'Rakibin de isterse arkadaş olursunuz. Cevap gelince haber vereceğiz ⏳' : "If they say yes too, you'll become friends ⏳"}
                       </Text>
+                      {/* 1.6.9g: beklerken boş kalma */}
+                      <Text style={[s.sub, { marginTop: 10 }]}>{tr ? 'Beklerken bir el daha:' : 'One more round while you wait:'}</Text>
+                      <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                        {!st?.queued && !activeGame && (st?.left ?? 0) > 0 ? (
+                          <Pressable onPress={() => find(g.kind)} disabled={busy !== null} style={({ pressed }) => [s.btn, { flex: 1 }, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+                            {busy === `find:${g.kind}` ? <ActivityIndicator color="#ffffff" /> : <Text style={s.btnText}>{tr ? '🎮 Yeni rakip' : '🎮 New opponent'}</Text>}
+                          </Pressable>
+                        ) : null}
+                        {!activeGame ? (
+                          <Pressable onPress={() => playBot(g.kind, 'rem_wait')} disabled={busy !== null} style={({ pressed }) => [s.botBtn, { flex: 1, marginTop: 0 }, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+                            {busy === `bot:${g.kind}` ? <ActivityIndicator color="#ffffff" /> : <Text style={s.btnText}>{tr ? "🤖 Bot'la oyna" : '🤖 Play the bot'}</Text>}
+                          </Pressable>
+                        ) : null}
+                      </View>
+                      {/* 1.6.9e: tam cevap beklenirken bildirim izni */}
+                      <NotifNudge
+                        id="rgame:rematch"
+                        source="game"
+                        title={tr ? '🔔 Rakibin rövanşa evet derse haber verelim mi?' : '🔔 Tell you if your opponent says yes?'}
+                        okText={tr ? '✓ Tamam, cevap gelince haber vereceğiz.' : "✓ Done, we'll let you know."}
+                        lang={lang}
+                      />
                     </>
                   ) : g.remMe === false ? (
                     <Text style={s.sub}>{tr ? 'Bu oyunu kapattın. İyi oyundu! 👋' : 'You closed this game. Good game! 👋'}</Text>
+                  ) : !(gg[g.id] && g.rxThem) && !g.remThem ? (
+                    // 1.6.9j: önce tek dokunuş "İyi oyundu"; arkadaşlık teklifi karşılıklı tepkiden sonra
+                    <>
+                      <Text style={s.cardTitle}>
+                        {g.rxThem && !gg[g.id]
+                          ? tr
+                            ? `Rakibin ${g.rxThem} bıraktı. Sen de bir şey bırak:`
+                            : `Your opponent sent ${g.rxThem}. Send one back:`
+                          : gg[g.id]
+                            ? tr
+                              ? '👏 Tepkin gitti'
+                              : '👏 Sent'
+                            : tr
+                              ? 'İyi oyundu! Rakibine bir şey bırak:'
+                              : 'Good game! Leave your opponent something:'}
+                      </Text>
+                      {gg[g.id] ? (
+                        <Text style={s.sub}>
+                          {tr
+                            ? 'Rakibin de karşılık verirse arkadaş olmayı teklif edebileceksin.'
+                            : 'If they react back, you can offer to be friends.'}
+                        </Text>
+                      ) : (
+                        <Pressable
+                          onPress={async () => {
+                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                            setGg((m) => ({ ...m, [g.id]: true }));
+                            const ok = await gameReact(g.id, '👏');
+                            track('rgame_gg', { ok, first: !g.rxThem });
+                            load();
+                          }}
+                          style={({ pressed }) => [s.btnOrange, { marginTop: 10 }, pressed && { opacity: 0.85 }]}
+                          accessibilityRole="button"
+                        >
+                          <Text style={s.btnText}>{g.rxThem ? (tr ? '👏 Sen de: İyi oyundu' : '👏 Good game to you too') : tr ? '👏 İyi oyundu' : '👏 Good game'}</Text>
+                        </Pressable>
+                      )}
+                      <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                        {!st?.queued && !activeGame && (st?.left ?? 0) > 0 ? (
+                          <Pressable onPress={() => find(g.kind)} disabled={busy !== null} style={({ pressed }) => [s.btnGhost, { flex: 1, marginTop: 0 }, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+                            <Text style={s.btnGhostText}>{tr ? '🎮 Yeni el' : '🎮 New round'}</Text>
+                          </Pressable>
+                        ) : null}
+                        <Pressable onPress={() => rematch(g, false)} disabled={busy !== null} style={({ pressed }) => [s.btnGhost, { flex: 1, marginTop: 0 }, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+                          <Text style={s.btnGhostText}>{tr ? 'Bu kadar' : "That's all"}</Text>
+                        </Pressable>
+                      </View>
+                    </>
                   ) : (
                     <>
-                      <Text style={s.cardTitle}>{tr ? '🔁 Rövanş ister misin?' : '🔁 Want a rematch?'}</Text>
+                      <Text style={s.cardTitle}>{tr ? '🤝 Arkadaş olmak ister misin?' : '🤝 Want to be friends?'}</Text>
                       <Text style={s.sub}>
                         {g.remThem
                           ? tr
-                            ? 'Rakibin rövanş istiyor! Sen de istersen arkadaş olursunuz.'
-                            : 'Your opponent wants a rematch! Say yes and you become friends.'
+                            ? 'Rakibin arkadaş olmak istiyor! Sen de istersen arkadaş olursunuz, rövanş daveti hemen gider.'
+                            : 'Your opponent wants to be friends! Say yes and the rematch invite goes out right away.'
                           : tr
-                            ? 'İkiniz de istersen arkadaş olursunuz, rövanşı arkadaş olarak oynarsınız. Biri istemezse kimse bir şey öğrenmez.'
-                            : "If you both want it, you become friends and play the rematch as friends. If not, nobody learns anything."}
+                            ? 'İkiniz de tepki bıraktınız. İkiniz de isterse arkadaş olursunuz, rövanşı arkadaş olarak oynarsınız. Biri istemezse kimse bir şey öğrenmez.'
+                            : "You both reacted. If you both want it, you become friends and play the rematch as friends. If not, nobody learns anything."}
                       </Text>
                       <Pressable
                         onPress={() => rematch(g, true)}
@@ -602,7 +775,7 @@ export function RandomGameSheet({
                         style={({ pressed }) => [s.btnOrange, { marginTop: 10 }, pressed && { opacity: 0.85 }]}
                         accessibilityRole="button"
                       >
-                        {busy === `rem:${g.id}` ? <ActivityIndicator color="#ffffff" /> : <Text style={s.btnText}>{tr ? '🔁 Rövanş + arkadaş ol' : '🔁 Rematch + be friends'}</Text>}
+                        {busy === `rem:${g.id}` ? <ActivityIndicator color="#ffffff" /> : <Text style={s.btnText}>{tr ? '🤝 Arkadaş ol + rövanş' : '🤝 Be friends + rematch'}</Text>}
                       </Pressable>
                       <Pressable onPress={() => rematch(g, false)} disabled={busy !== null} style={({ pressed }) => [s.btnGhost, pressed && { opacity: 0.85 }]} accessibilityRole="button">
                         <Text style={s.btnGhostText}>{tr ? 'Teşekkürler, bu kadar' : 'Thanks, that’s all'}</Text>
@@ -794,6 +967,8 @@ export function RandomGameHost() {
     []
   );
   return (
+    <>
+    {!open ? <RematchBanner lang={lang} topInset={insets.top} /> : null}
     <RandomGameSheet
       key={nonce}
       visible={open}
@@ -808,5 +983,100 @@ export function RandomGameHost() {
         openTabFromNotification('inbox');
       }}
     />
+    </>
+  );
+}
+
+// ---- 1.6.9g: Rakibin rövanş isteği: oyun ekranı kapalıyken üstte küçük kart ----
+// Bildirim izni olmayanlar da görsün. Açılışta, uygulamaya dönünce ve yakın zamanda biten oyun varken 45 sn'de bir bakar.
+const REM_SEEN_KEY = 'rematch_banner_seen_v1';
+function RematchBanner({ lang, topInset }: { lang: Lang; topInset: number }) {
+  const tr = (lang as string) === 'tr';
+  const [game, setGame] = useState<RandomGame | null>(null);
+  const [recent, setRecent] = useState(false);
+  const seen = useRef<number[] | null>(null);
+  const y = useRef(new Animated.Value(-220)).current;
+
+  const check = useCallback(async () => {
+    if (AppState.currentState !== 'active') return;
+    if (seen.current === null) {
+      try {
+        const raw = await AsyncStorage.getItem(REM_SEEN_KEY);
+        const v = raw ? JSON.parse(raw) : [];
+        seen.current = Array.isArray(v) ? v.filter((x) => typeof x === 'number') : [];
+      } catch {
+        seen.current = [];
+      }
+    }
+    const st = await getRandomState();
+    if (!st) return;
+    const now = Date.now();
+    setRecent(st.games.some((g) => g.status === 'done' && !g.bot && !g.friends && now - (Date.parse(g.updatedAt) || 0) < 15 * 60 * 1000));
+    const g = st.games.find((x) => x.status === 'done' && !x.bot && !x.friends && x.remThem === true && x.remMe === null && !(seen.current ?? []).includes(x.id)) ?? null;
+    setGame((prev) => {
+      if (g && (!prev || prev.id !== g.id)) track('rgame_rem_banner', { act: 'show', kind: g.kind });
+      return g;
+    });
+  }, []);
+
+  useEffect(() => {
+    const t0 = setTimeout(check, 4000);
+    const sub = AppState.addEventListener('change', (s2) => {
+      if (s2 === 'active') check();
+    });
+    return () => {
+      clearTimeout(t0);
+      sub.remove();
+    };
+  }, [check]);
+  useEffect(() => {
+    if (!recent) return;
+    const t = setInterval(check, 45000);
+    return () => clearInterval(t);
+  }, [recent, check]);
+  useEffect(() => {
+    Animated.timing(y, { toValue: game ? 0 : -220, duration: 240, useNativeDriver: true }).start();
+  }, [game, y]);
+
+  function markSeen(id: number) {
+    const next = [...(seen.current ?? []).filter((x) => x !== id), id].slice(-100);
+    seen.current = next;
+    AsyncStorage.setItem(REM_SEEN_KEY, JSON.stringify(next)).catch(() => {});
+  }
+  if (!game) return null;
+  return (
+    <Animated.View style={[s.toast, { top: topInset + 8, transform: [{ translateY: y }] }]}>
+      <View style={s.toastRow}>
+        <Text style={s.toastTitle}>{tr ? '🔁 Rakibin rövanş istiyor!' : '🔁 Your opponent wants a rematch!'}</Text>
+        <Pressable
+          onPress={() => {
+            markSeen(game.id);
+            track('rgame_rem_banner', { act: 'close', kind: game.kind });
+            setGame(null);
+          }}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={tr ? 'Kapat' : 'Close'}
+        >
+          <Ionicons name="close" size={20} color="#ffffff" />
+        </Pressable>
+      </View>
+      <Text style={[s.findSub, { marginTop: 4 }]}>
+        {tr ? `${GAME_META[game.kind].tr} rakibin. İkiniz de evet derseniz arkadaş olursunuz.` : `Your ${GAME_META[game.kind].en} opponent. Say yes and you become friends.`}
+      </Text>
+      <Pressable
+        onPress={() => {
+          Haptics.selectionAsync().catch(() => {});
+          markSeen(game.id);
+          track('rgame_rem_banner', { act: 'open', kind: game.kind });
+          setGame(null);
+          openRandomGames(null);
+        }}
+        style={({ pressed }) => [s.findGo, pressed && { opacity: 0.85 }]}
+        accessibilityRole="button"
+      >
+        <Text style={s.findGoText}>{tr ? 'Cevap ver ›' : 'Answer ›'}</Text>
+      </Pressable>
+    </Animated.View>
   );
 }

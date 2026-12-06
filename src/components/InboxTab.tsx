@@ -56,6 +56,10 @@ import { GAME_META, getMyGameTurns, openRandomGames, type GameTurn } from '@/lib
 import { ProfileButton } from '@/components/ProfileButton';
 import { getFriendThreads, loadFmsgCatalog, onOpenChat, threadLine, threadNew, threadTime, type FmsgThreadRow } from '@/lib/friendMsgs';
 import { planByKey } from '@/lib/plan';
+import { ClubsTab } from '@/components/ClubsTab';
+import { onClubsSegRequest, takeClubsSeg } from '@/lib/clubs';
+import { askNameIfNeeded } from '@/lib/nameAsk';
+import { SearchBox, SEARCH_MIN, nameMatches } from '@/components/SearchBox';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
@@ -71,6 +75,7 @@ const TEXT = {
     sub: 'Arkadaşlarından ve aynı anı yaşayanlardan',
     segChats: 'Sohbetler',
     segMoments: 'Anlardan',
+    segClubs: 'Kulüpler',
     chatsKick: 'SOHBETLER',
     chatsEmptyTitle: 'Henüz sohbetin yok',
     chatsEmptyBody: 'Arkadaşlarından birine hazır bir mesajla yaz, sohbetin burada görünsün.',
@@ -190,6 +195,7 @@ const TEXT = {
     title: 'Messages',
     segChats: 'Chats',
     segMoments: 'From moments',
+    segClubs: 'Clubs',
     chatsKick: 'CHATS',
     chatsEmptyTitle: 'No chats yet',
     chatsEmptyBody: 'Send a friend a ready-made message and the chat shows up here.',
@@ -358,12 +364,13 @@ export function InboxTab({
   const incomingIds = new Set(incoming.map((x) => x.event));
   const [days, setDays] = useState<InboxDay2[] | null>(null);
   // 1.6.4u: Mesajlar iki bölüm: Sohbetler (arkadaşlar) / Anlardan (aynı anı yaşayanlar)
-  const [seg, setSeg] = useState<'chats' | 'moments' | null>(null);
+  const [seg, setSeg] = useState<'chats' | 'moments' | 'clubs' | null>(null);
   const [friendList, setFriendList] = useState<Friend[]>([]);
   const [chatFriend, setChatFriend] = useState<Friend | null>(null);
   const [gameTurns, setGameTurns] = useState<GameTurn[]>([]); // 1.6.5l
   const [chatSuggest, setChatSuggest] = useState<string | null>(null); // 1.6.5m
   const [daysLoaded, setDaysLoaded] = useState(0); // 1.6.5o
+  const [threadsLoaded, setThreadsLoaded] = useState(false); // 1.6.6s: bölüm seçimi iki liste de gelince bir kez yapılır
   const [momentsViewed, setMomentsViewed] = useState(false); // 1.6.5p: Anlardan açıldıysa "yeni"ler sayılmaz
   const [incOpen, setIncOpen] = useState(false); // 1.6.5o: 2'den fazla arkadaşlık teklifi katlanır
   const [more, setMore] = useState(false);
@@ -393,6 +400,7 @@ export function InboxTab({
   const [offers, setOffers] = useState<Record<number, OfferState>>({});
   const [offerMsg, setOfferMsg] = useState<Record<number, string>>({});
   const [profileFor, setProfileFor] = useState<number | null>(null);
+  const [thQ, setThQ] = useState(''); // 1.6.7f: sohbet arama
   const [matched, setMatched] = useState<string | null>(null);
   const [nudgeAt, setNudgeAt] = useState<string | null>(null); // 1.6.4b: son teklifin altında bildirim sorusu
   // 1.6.3: toplu teklif durumu (anahtar: gün:an:soru:cevap) ve profil adımından sonra tekrar denenecek grup
@@ -459,6 +467,7 @@ export function InboxTab({
     // 1.6.5q: mesaj metinleri katalogdan gelir; Mesajlar doğrudan açılınca katalog yüklenmemiş olabiliyordu (satırlar boş görünüyordu)
     const [rows, inc, fl, gt] = await Promise.all([getFriendThreads(), getIncomingOffers(), getFriends().catch(() => null), getMyGameTurns(), loadFmsgCatalog().catch(() => [])]);
     if (!alive.current) return;
+    setThreadsLoaded(true);
     setGameTurns(gt);
     if (rows) setThreads(rows);
     if (fl) setFriendList(fl);
@@ -593,6 +602,8 @@ export function InboxTab({
     if (busy) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setBusy(bid);
+    const act = days?.find((d) => d.day === day)?.items.find((i) => i.t === 'got' && i.id === id)?.activity ?? null;
+    await askNameIfNeeded(act, 'reply'); // 1.6.7d: adı yoksa önce takma ad
     const ok = await replyReaction(id, reply);
     setBusy(null);
     if (!ok || !alive.current) return;
@@ -606,6 +617,7 @@ export function InboxTab({
     if (busy) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setBusy(bid);
+    await askNameIfNeeded(activity, 'reply'); // 1.6.7d
     const ok = await replyGroup(day, activity, key, reply);
     setBusy(null);
     if (!ok || !alive.current) return;
@@ -1305,8 +1317,32 @@ export function InboxTab({
   // 1.6.5p: görüldükten sonra sadece cevap bekleyenler sayılır (cevaplanan/okunan sayıdan düşer)
   const hotItem = (it: InboxItem, day: string) => isWaiting(it, day) || (!momentsViewed && isNew(it.at));
   const momentsCount = todayDay ? todayDay.items.filter((it) => hotItem(it, today)).length : 0;
-  const segNow: 'chats' | 'moments' =
-    seg ?? (chatsCount > 0 ? 'chats' : momentsCount > 0 ? 'moments' : threadsAll.length ? 'chats' : 'moments');
+  // 1.6.6s: Önceden bölüm her çizimde yeniden hesaplanıyordu: anlar önce yüklenince "Anlardan" açılıyor,
+  // sohbetler gelince (ya da yeni mesaj düşünce) kendiliğinden "Sohbetler"e atlıyordu. Üstelik o kısa anda
+  // Anlardan "görüldü" sayılıp sayaç siliniyordu. Artık iki liste de gelince bir kez seçilir ve sabit kalır;
+  // kişi dokunmadıkça değişmez. "Görüldü" yalnızca Anlardan gerçekten açıkken işaretlenir.
+  const ready = daysLoaded > 0 && threadsLoaded;
+  const autoSeg: 'chats' | 'moments' = chatsCount > 0 ? 'chats' : momentsCount > 0 ? 'moments' : threadsAll.length ? 'chats' : 'moments';
+  useEffect(() => {
+    if (seg === null && ready) setSeg(autoSeg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seg, ready]);
+  // Biri yüklenemezse sonsuza kadar beklemesin: 3,5 sn sonra eldekiyle seç
+  const autoRef = useRef(autoSeg);
+  autoRef.current = autoSeg;
+  useEffect(() => {
+    if (seg !== null) return;
+    const t = setTimeout(() => setSeg((cur) => cur ?? autoRef.current), 3500);
+    return () => clearTimeout(t);
+  }, [seg]);
+  // 1.6.7: kulüp bildiriminden gelindiyse Kulüpler açılır
+  useEffect(() => {
+    if (takeClubsSeg()) setSeg('clubs');
+    return onClubsSegRequest(() => {
+      if (takeClubsSeg()) setSeg('clubs');
+    });
+  }, []);
+  const segNow: 'chats' | 'moments' | 'clubs' | null = seg;
   // 1.6.5o: Anlardan bölümü görüldüyse işaretle (Sohbetler'deyken anlar "görüldü" sayılmasın)
   useEffect(() => {
     if (segNow !== 'moments' || !daysLoaded) return;
@@ -1327,9 +1363,9 @@ export function InboxTab({
           {onOpenMe ? <ProfileButton lang={lang} onPress={onOpenMe} /> : null}
         </View>
         <View style={styles.seg}>
-          {(['chats', 'moments'] as const).map((k) => {
+          {(['chats', 'moments', 'clubs'] as const).map((k) => {
             const on = segNow === k;
-            const n = k === 'chats' ? chatsCount : momentsCount;
+            const n = k === 'chats' ? chatsCount : k === 'moments' ? momentsCount : 0;
             return (
               <Pressable
                 key={k}
@@ -1341,7 +1377,7 @@ export function InboxTab({
                 accessibilityRole="tab"
                 accessibilityState={{ selected: on }}
               >
-                <Text style={[styles.segText, on && styles.segTextOn]}>{k === 'chats' ? tx.segChats : tx.segMoments}</Text>
+                <Text style={[styles.segText, on && styles.segTextOn]} numberOfLines={1}>{k === 'chats' ? tx.segChats : k === 'moments' ? tx.segMoments : tx.segClubs}</Text>
                 {n > 0 ? (
                   <View style={styles.segCnt}>
                     <Text style={styles.segCntText}>{n > 9 ? '9+' : String(n)}</Text>
@@ -1357,7 +1393,11 @@ export function InboxTab({
           </Pressable>
         ) : null}
 
-        {segNow === 'chats' ? (
+        {segNow === null ? (
+          <ActivityIndicator color={NAVY} style={{ marginTop: 40 }} />
+        ) : segNow === 'clubs' ? (
+          <ClubsTab lang={lang} onGoNow={onOpenNow} />
+        ) : segNow === 'chats' ? (
           <>
             {/* 1.6.5o: SENİ BEKLİYOR: arkadaşlık teklifleri + oyun sırası, tek satırlık şeritler */}
             {incomingOpen.length || gameTurns.length ? <Text style={[styles.kick, { marginTop: 6 }]}>{tr ? 'SENİ BEKLİYOR' : 'WAITING FOR YOU'}</Text> : null}
@@ -1426,8 +1466,17 @@ export function InboxTab({
             {threadsAll.length || boxRows.length ? (
               <>
                 <Text style={[styles.kick, incomingOpen.length || gameTurns.length ? null : { marginTop: 6 }]}>{tx.chatsKick}</Text>
-                {boxBlock}
-                {threadsAll.map(renderThread)}
+                {threadsAll.length > SEARCH_MIN ? (
+                  <SearchBox value={thQ} onChange={setThQ} placeholder={tr ? 'Sohbetlerde ara' : 'Search chats'} />
+                ) : null}
+                {thQ ? null : boxBlock}
+                {(thQ
+                  ? threadsAll.filter((th) => nameMatches(friendList.find((x) => x.id === th.friend)?.name || th.name, thQ))
+                  : threadsAll
+                ).map(renderThread)}
+                {thQ && !threadsAll.some((th) => nameMatches(friendList.find((x) => x.id === th.friend)?.name || th.name, thQ)) ? (
+                  <Text style={styles.cvEmpty}>{tr ? `“${thQ}” adında sohbet yok.` : `No chat named “${thQ}”.`}</Text>
+                ) : null}
               </>
             ) : threads !== null && !incomingOpen.length ? (
               <View style={styles.empty}>
@@ -1685,10 +1734,11 @@ const styles = StyleSheet.create({
   seg: { flexDirection: 'row', backgroundColor: '#E8EAF2', borderRadius: 12, padding: 3, marginTop: 12, marginBottom: 6 },
   segBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9, borderRadius: 10 },
   segOn: { backgroundColor: '#ffffff', shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
-  segText: { fontFamily: F.bold, fontSize: 14, color: '#7A7F94' },
+  segText: { fontFamily: F.bold, fontSize: 13.5, color: '#7A7F94' },
   segTextOn: { color: NAVY },
   segCnt: { minWidth: 20, height: 20, borderRadius: 10, backgroundColor: '#E5484D', paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
   segCntText: { fontFamily: F.bold, fontSize: 11, color: '#ffffff' },
+  cvEmpty: { fontFamily: F.medium, fontSize: 13.5, color: '#7A7F94', textAlign: 'center', marginVertical: 12 },
   cvRow: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#ffffff', borderRadius: 16, padding: 12, marginBottom: 8 },
   // 1.6.5o
   grpHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, marginBottom: 2, paddingHorizontal: 2 },

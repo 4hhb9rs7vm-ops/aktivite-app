@@ -433,3 +433,73 @@ export async function saveMyAvatar(cfg: AvatarCfg | null): Promise<SaveAvatarRes
     return { ok: false, error: 'network' };
   }
 }
+
+// ---- 1.6.6r: 3 avatar yuvası (ödül: 2. yuva 100 puan, 3. yuva 250 puan; puan harcanmaz) ----
+export type AvatarSlots = {
+  slots: (AvatarCfg | null)[]; // 3 yuva
+  active: number; // kullanılan yuva
+  points: number;
+  unlocked: number; // açık yuva sayısı (1-3)
+  need: number[]; // [0, 100, 250]
+  switchesLeft: number; // bugün kalan değişiklik
+  team: boolean;
+};
+export async function getAvatarSlots(): Promise<AvatarSlots | null> {
+  try {
+    if (!(await ensureSession())) return null;
+    const { data, error } = await supabase.rpc('get_avatar_slots');
+    if (error || !data || (data as any).error) return null;
+    const r = data as any;
+    const raw: any[] = Array.isArray(r.slots) ? r.slots : [];
+    return {
+      slots: [0, 1, 2].map((i) => normalize(raw[i])),
+      active: Number(r.active) || 0,
+      points: Number(r.points) || 0,
+      unlocked: Math.max(1, Math.min(3, Number(r.unlocked) || 1)),
+      need: Array.isArray(r.need) ? r.need.map((x: any) => Number(x) || 0) : [0, 100, 250],
+      switchesLeft: Number(r.switches_left) || 0,
+      team: r.team === true,
+    };
+  } catch {
+    return null;
+  }
+}
+export type SlotResult = { ok: true } | { ok: false; error: 'similar' | 'profile' | 'team' | 'invalid' | 'locked' | 'empty' | 'limit' | 'network'; name?: string };
+function slotErr(r: any): SlotResult {
+  const e = ['similar', 'profile', 'team', 'invalid', 'locked', 'empty', 'limit'].includes(r?.error) ? r.error : 'network';
+  return { ok: false, error: e, name: typeof r?.name === 'string' ? r.name : undefined };
+}
+// Yuvaya kaydet (aktif yuvaysa arkadaşların gördüğü avatar da değişir)
+export async function saveAvatarSlot(slot: number, cfg: AvatarCfg, isActive: boolean): Promise<SlotResult> {
+  try {
+    if (!(await ensureSession())) return { ok: false, error: 'network' };
+    const { data, error } = await supabase.rpc('save_avatar_slot', { p_slot: slot, p_avatar: cfg });
+    if (error) return { ok: false, error: 'network' };
+    if ((data as any)?.ok) {
+      if (isActive) {
+        mine = cfg;
+        emit();
+      }
+      return { ok: true };
+    }
+    return slotErr(data);
+  } catch {
+    return { ok: false, error: 'network' };
+  }
+}
+// Kayıtlı yuvaya geç (günde en fazla 5)
+export async function switchAvatarSlot(slot: number, cfg: AvatarCfg): Promise<SlotResult> {
+  try {
+    if (!(await ensureSession())) return { ok: false, error: 'network' };
+    const { data, error } = await supabase.rpc('use_avatar_slot', { p_slot: slot });
+    if (error) return { ok: false, error: 'network' };
+    if ((data as any)?.ok) {
+      mine = cfg;
+      emit();
+      return { ok: true };
+    }
+    return slotErr(data);
+  } catch {
+    return { ok: false, error: 'network' };
+  }
+}

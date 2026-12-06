@@ -12,6 +12,7 @@ import type { Lang } from '@/lib/i18n';
 import { findReaction } from '@/lib/catalog';
 import { getConnectSuggestion, offerFriend, type ConnectSuggestion } from '@/lib/friends';
 import { track } from '@/lib/analytics';
+import { claimPromptSlot } from '@/lib/firstVisit';
 import { FriendProfileSheet } from '@/components/FriendProfileSheet';
 import { NotifNudge } from '@/components/NotifNudge';
 
@@ -96,6 +97,9 @@ export function ConnectCard({ lang, active, style }: { lang: Lang; active: boole
       if (v?.day === istanbulDay() && v?.done) return;
     } catch {}
     const r = await getConnectSuggestion();
+    if (!alive.current) return;
+    // 1.6.6p: öneri kartı ilk gün çıkmaz, sonra açılış başına en fazla bir "ara ara" kartı (gelen teklif hariç)
+    if (r && !r.incoming && !(await claimPromptSlot('connect'))) return;
     if (!alive.current) return;
     if (r) {
       setS(r);

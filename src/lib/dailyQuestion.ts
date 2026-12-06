@@ -6,6 +6,7 @@ import { ensureSession, supabase } from '@/lib/supabase';
 import type { Lang } from '@/lib/i18n';
 import { noteResultSeen } from '@/lib/overlay';
 import { currentSegment, isStudentSegment, type Segment } from '@/lib/me';
+import { getFirstAb } from '@/lib/firstAb';
 
 export type DQOption = {
   key: string;
@@ -545,7 +546,14 @@ export async function gateAllowedToday(late = false): Promise<boolean> {
       AsyncStorage.getItem(SKIP_DAY_KEY),
       AsyncStorage.getItem(SNOOZE_UNTIL_KEY),
     ]);
-    if (welcome !== '1') return false; // ilk açılışta önce "Hoş geldin" kartı görünsün
+    if (welcome !== '1') {
+      // ilk açılışta önce "Hoş geldin" kartı görünsün.
+      // 1.6.9c: B grubunda Hoş geldin kartı sonra gelir; Günün Sorusu ilk an seçildikten sonra açılabilir.
+      if ((await getFirstAb()) !== 'B') return false;
+      const raw = await AsyncStorage.getItem('moment_history_v1');
+      const h = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(h) || h.length < 1) return false;
+    }
     if (skipDay === istanbulToday()) return false;
     if (snooze && Date.now() < Number(snooze)) return false;
     return true;

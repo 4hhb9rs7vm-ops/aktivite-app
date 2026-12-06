@@ -2,6 +2,8 @@
 // 1.2: Görünen ad, meslek ve üniversite sadece telefonda tutulur; sunucuya hiçbir şey gitmez.
 // 1.5.1: "Şu An'ı arkadaşlarına öner" kartı (uygulamayı paylaş).
 import { useEffect, useState } from 'react';
+import { BADGE_BY_ID, BADGES, getEarnedBadges, onBadgesChanged, type BadgeId } from '@/lib/badges';
+import { WeekCard } from '@/components/DailyHooks';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -38,13 +40,15 @@ import {
   type Segment,
   STUDENT,
 } from '@/lib/me';
-import { getMyFriendProfile, TERMS_URLS } from '@/lib/friends';
+import { getMyFriendProfile, nameChangesLeft, TERMS_URLS } from '@/lib/friends';
 import { searchUniversities, UNIVERSITY_OTHER } from '@/lib/universities';
 import { CampusLeagueCard, CampusSchoolPicker } from '@/components/CampusLeague';
 import { track } from '@/lib/analytics';
 import { loadAvatars, useAvatar } from '@/lib/avatar';
 import { AvatarArt } from '@/components/AvatarArt';
 import { AvatarBuilder } from '@/components/AvatarBuilder';
+import { DataSourcesSheet } from '@/components/DataSources';
+import { CityPicker, getWeatherCity, onWeatherCity, setWeatherCity, weatherCityName } from '@/components/WeatherLine';
 
 // Uygulamayı paylaş: telefona göre doğru mağazayı açan indirme sayfası
 const SHARE_URL = 'https://4hhb9rs7vm-ops.github.io/aktivite-app/indir/';
@@ -232,6 +236,8 @@ export function MeTab({
   privacyUrl,
   topInset,
   bottomSpace,
+  onOpenBadges,
+  weekHistory,
 }: {
   lang: Lang;
   me: Me;
@@ -252,8 +258,24 @@ export function MeTab({
   privacyUrl: string;
   topInset: number;
   bottomSpace: number;
+  onOpenBadges?: () => void; // 1.6.9h: Rozetler Ben sekmesinde
+  weekHistory?: { id: string; at: number }[]; // 1.6.9l: haftalık an karnesi
 }) {
   const t = T[lang];
+  const [badgeN, setBadgeN] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      getEarnedBadges()
+        .then((e) => alive && setBadgeN(Object.keys(e).filter((k) => BADGE_BY_ID[k as BadgeId]).length))
+        .catch(() => {});
+    load();
+    const off = onBadgesChanged(load);
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
   const [picker, setPicker] = useState<PickerId | null>(null);
   // 1.6.4y: görünen ad sunucudakiyle eşitlenir (telefondaki eski ad kalmasın; ör. ekip hesabı)
   useEffect(() => {
@@ -272,6 +294,18 @@ export function MeTab({
   // 1.5.3: Üniversite seçimi Kampüs Ligi'nin tam ekran seçicisiyle (onay kutusu dahil)
   const [schoolOpen, setSchoolOpen] = useState(false);
   const [nameOpen, setNameOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false); // 1.6.8a
+  const [cityOpen, setCityOpen] = useState(false); // 1.6.8d
+  const [wCity, setWCity] = useState<string | null>(null);
+  const [wCityName, setWCityName] = useState<string | null>(null);
+  useEffect(() => {
+    const apply = (c: string | null) => {
+      setWCity(c);
+      weatherCityName(c).then(setWCityName).catch(() => {});
+    };
+    getWeatherCity().then(apply).catch(() => {});
+    return onWeatherCity(apply);
+  }, []);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const myAv = useAvatar('me');
   useEffect(() => {
@@ -553,6 +587,36 @@ export function MeTab({
           </View>
         </View>
 
+        {/* 1.6.9l: haftalık an karnesi + son 3 anın */}
+        {weekHistory ? <WeekCard history={weekHistory} lang={lang} /> : null}
+
+        {/* 1.6.9h: Rozetler (Mesajlar'ın dibinden buraya taşındı, her zaman görünür) */}
+        {onOpenBadges ? (
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              onOpenBadges();
+            }}
+            style={({ pressed }) => [styles.badgeCard, pressed && { opacity: 0.85 }]}
+            accessibilityRole="button"
+          >
+            <Text style={{ fontSize: 26 }}>🏅</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.badgeTitle}>{lang === 'tr' ? `Rozetlerim · ${badgeN}/${BADGES.length}` : `My badges · ${badgeN}/${BADGES.length}`}</Text>
+              <Text style={styles.badgeSub}>
+                {badgeN === 0
+                  ? lang === 'tr'
+                    ? 'İlk rozetin seni bekliyor. Neler var, bak'
+                    : 'Your first badge is waiting. Take a look'
+                  : lang === 'tr'
+                    ? 'Kazandıkların ve sıradaki rozet'
+                    : 'What you earned and what is next'}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color="#9D174D" />
+          </Pressable>
+        ) : null}
+
         {/* Uygulamayı paylaş */}
         <View style={styles.shareCard}>
           <Text style={styles.shareTitle}>{t.shareTitle}</Text>
@@ -626,6 +690,35 @@ export function MeTab({
             <Text style={styles.rowLabel}>{t.terms}</Text>
             <Ionicons name="open-outline" size={16} color={CHEVRON} />
           </Pressable>
+          {/* 1.6.8d: hava: şehir değiştir / aç / kapat */}
+          <Pressable
+            style={[styles.row, styles.rowLine]}
+            onPress={() => {
+              tap();
+              setCityOpen(true);
+            }}
+            accessibilityRole="button"
+          >
+            <Ionicons name="partly-sunny-outline" size={20} color={SOFT} />
+            <Text style={styles.rowLabel}>{lang === 'tr' ? 'Hava' : 'Weather'}</Text>
+            <Text style={styles.rowChoose}>
+              {wCity === 'off' ? (lang === 'tr' ? 'Kapalı' : 'Off') : wCityName ?? (lang === 'tr' ? 'Şehir seç' : 'Pick city')}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={CHEVRON} />
+          </Pressable>
+          {/* 1.6.8a: hava, dizi/film gibi açık veri kaynakları */}
+          <Pressable
+            style={[styles.row, styles.rowLine]}
+            onPress={() => {
+              tap();
+              setSourcesOpen(true);
+            }}
+            accessibilityRole="button"
+          >
+            <Ionicons name="information-circle-outline" size={20} color={SOFT} />
+            <Text style={styles.rowLabel}>{lang === 'tr' ? 'Veri kaynakları' : 'Data sources'}</Text>
+            <Ionicons name="chevron-forward" size={16} color={CHEVRON} />
+          </Pressable>
           <Pressable
             style={[styles.row, canReset && styles.rowLine]}
             onPress={() => Linking.openURL(privacyUrl).catch(() => {})}
@@ -692,6 +785,21 @@ export function MeTab({
         }}
       />
 
+      <DataSourcesSheet visible={sourcesOpen} lang={lang} onClose={() => setSourcesOpen(false)} />
+      <CityPicker
+        visible={cityOpen}
+        lang={lang}
+        current={wCity}
+        onPick={(k) => {
+          setCityOpen(false);
+          setWeatherCity(k);
+        }}
+        onOff={() => {
+          setCityOpen(false);
+          setWeatherCity('off');
+        }}
+        onClose={() => setCityOpen(false)}
+      />
       <NameEditor
         visible={nameOpen}
         lang={lang}
@@ -893,6 +1001,8 @@ function NameEditor({
   const t = T[lang];
   const [value, setValue] = useState(initial);
   const [error, setError] = useState('');
+  const [left, setLeft] = useState<number | null>(null); // 1.6.7d: kalan ad değiştirme hakkı (toplam 3)
+  const changed = !!initial && cleanDisplayName(value) !== cleanDisplayName(initial);
 
   const len = nameLength(cleanDisplayName(value));
 
@@ -901,6 +1011,11 @@ function NameEditor({
     if (c !== 'ok') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       setError(nameError(c, lang));
+      return;
+    }
+    if (changed && left === 0) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setError(lang === 'tr' ? 'Ad değiştirme hakkın bitti (en fazla 3 kez).' : 'You’ve used all 3 name changes.');
       return;
     }
     onSave(cleanDisplayName(value));
@@ -916,6 +1031,8 @@ function NameEditor({
       onShow={() => {
         setValue(initial);
         setError('');
+        setLeft(null);
+        if (initial) nameChangesLeft().then(setLeft).catch(() => {});
       }}
     >
       <KeyboardAvoidingView style={styles.dialogWrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -943,6 +1060,17 @@ function NameEditor({
               {len}/{NAME_MAX}
             </Text>
           </View>
+          {changed && left !== null && !error ? (
+            <Text style={styles.leftNote}>
+              {lang === 'tr'
+                ? left > 0
+                  ? `Adını ${left} kez daha değiştirebilirsin.`
+                  : 'Ad değiştirme hakkın bitti.'
+                : left > 0
+                  ? `You can change your name ${left} more time${left === 1 ? '' : 's'}.`
+                  : 'No name changes left.'}
+            </Text>
+          ) : null}
           {error ? <Text style={styles.error}>{error}</Text> : null}
           <View style={styles.dialogButtons}>
             <Pressable style={styles.ghostBtn} onPress={onCancel}>
@@ -1046,6 +1174,9 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   streakTitle: { fontFamily: F.bold, fontSize: 16, color: '#FFFFFF' },
+  badgeCard: { backgroundColor: '#FCE7F3', borderRadius: 22, paddingVertical: 14, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1.5, borderColor: '#FBCFE8' },
+  badgeTitle: { fontFamily: F.bold, fontSize: 16, color: '#831843' },
+  badgeSub: { fontFamily: F.regular, fontSize: 12, color: '#9D174D', marginTop: 1 },
   streakSub: { fontFamily: F.regular, fontSize: 12, color: '#C9D3EE', marginTop: 1 },
 
   sectionTitle: { fontFamily: F.bold, fontSize: 15, color: MUTED, marginTop: 4, marginBottom: -6, marginLeft: 4 },
@@ -1132,6 +1263,7 @@ const styles = StyleSheet.create({
   nameInput: { flex: 1, fontFamily: F.medium, fontSize: 17, color: INK, paddingVertical: 12 },
   counter: { fontFamily: F.medium, fontSize: 12, color: MUTED },
   error: { fontFamily: F.medium, fontSize: 13, color: DANGER },
+  leftNote: { fontFamily: F.medium, fontSize: 13, color: '#4F46E5' },
   dialogButtons: { flexDirection: 'row', gap: 10, marginTop: 8 },
   ghostBtn: {
     flex: 1,

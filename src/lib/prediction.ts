@@ -270,9 +270,10 @@ export async function claimWelcomePoints(): Promise<boolean> {
 }
 
 // ---------------------------------------------------------------- paylaşım ve davet puanları (1.5.7)
-// İlk paylaşım: bir kereliğine 25 puan (sunucuda user_badges'e 'bonus_share').
+// İlk paylaşım: bir kereliğine 100 puan (166o); sonraki günlerde paylaşım günü başına 10 puan (share_days) (sunucuda user_badges'e 'bonus_share').
 // Davet: bağlantıdan/koddan katılan her arkadaş için iki tarafa 50 puan (sunucu yazar, invite_bonus).
-export const SHARE_POINTS = 25;
+export const SHARE_POINTS = 100;
+export const SHARE_DAY_POINTS = 10;
 export const INVITE_POINTS = 50;
 const SHARE_CLAIMED_KEY = 'share_points_v1';
 const INVITE_SEEN_KEY = 'invite_points_seen_v1';
@@ -305,7 +306,17 @@ export async function shareBonusClaimed(): Promise<boolean> {
 }
 
 // Paylaşım menüsü açıldıktan sonra çağrılır. İlk seferde puanı yazar ve kutlamayı sıraya koyar.
+// 166o: her paylaşım gününü sunucuya yazar (günde bir kez sayılır, ilk paylaşım gününden sonrası +10).
+export async function logShareDay(kind: string = 'share'): Promise<void> {
+  try {
+    if (!(await ensureSession())) return;
+    await supabase.rpc('log_share_day', { p_kind: kind });
+    pointsChanged();
+  } catch {}
+}
+
 export async function claimShareBonus(): Promise<boolean> {
+  logShareDay().catch(() => {});
   try {
     if (await AsyncStorage.getItem(SHARE_CLAIMED_KEY)) return false;
     if (!(await ensureSession())) return false;

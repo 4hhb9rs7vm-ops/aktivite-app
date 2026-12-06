@@ -1,4 +1,5 @@
 // 1.6.4: Arkadaşlar arası hazır mesajlar (serbest yazı yok). Kurallar sunucuda; burada yalnızca gösterim.
+import { shared } from '@/lib/shared';
 import { ensureSession, supabase } from '@/lib/supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -42,7 +43,7 @@ export type FmsgThread = {
   pickedToday: boolean; // 1.6.5o: bugün an seçtim mi (yeni sohbet için "önce anını seç")
   msgs: FmsgItem[];
 };
-export type FmsgSendError = 'not_friend' | 'you_closed' | 'closed' | 'not_now' | 'limit' | 'network';
+export type FmsgSendError = 'not_friend' | 'you_closed' | 'closed' | 'not_now' | 'limit' | 'need_moment' | 'network';
 
 export const FMSG_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '👏', '🔥']; // 1.6.6g: ❤️ 🔥 eklendi
 
@@ -136,7 +137,32 @@ export function loadFmsgLib(): Promise<FmsgDef[]> {
 }
 
 export function fmsgDef(key: string): FmsgDef | null {
-  return catalog?.find((d) => d.key === key) ?? null;
+  const d = catalog?.find((x) => x.key === key) ?? null;
+  if (!d && catalog && key && key !== 'free') refreshCatalogSoon();
+  return d;
+}
+
+// 1.6.7: Katalogda olmayan bir mesaj (uygulama açıkken sunucuya yeni eklenen) görünürse katalog bir kez
+// yeniden yüklenir ve listeler tazelenir. Eskiden uygulama yeniden başlatılana kadar mesaj boş görünüyordu.
+let refreshAt = 0;
+function refreshCatalogSoon(): void {
+  const now = Date.now();
+  if (now - refreshAt < 60000) return;
+  refreshAt = now;
+  setTimeout(() => {
+    // eski katalog yenisi gelene kadar yerinde kalır (ekran boşalmasın)
+    rpc<any[]>('get_friend_msg_catalog')
+      .then((rows) => {
+        const next = (Array.isArray(rows) ? rows : []).map(parseRow).filter((d) => d.key && d.tr && d.emoji);
+        if (next.length) {
+          catalog = next;
+          if (libDefs) mergeLib(libDefs);
+        }
+      })
+      .then(() => import('@/lib/inbox'))
+      .then((m) => m.notifyInboxChanged())
+      .catch(() => {});
+  }, 300);
 }
 
 // İstanbul saati (sunucudaki kural ile aynı)
@@ -332,7 +358,7 @@ export type FmsgThreadRow = {
 
 export async function getFriendThreads(): Promise<FmsgThreadRow[] | null> {
   try {
-    const rows = await rpc<any[]>('get_friend_threads');
+    const rows = await shared('threads', () => rpc<any[]>('get_friend_threads'));
     return (Array.isArray(rows) ? rows : [])
       .map((r) => ({
         friend: String(r?.friend ?? ''),

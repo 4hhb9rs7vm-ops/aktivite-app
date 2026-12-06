@@ -190,5 +190,6 @@ export function tabForNotification(type: string | undefined): AskTab | null {
   if (type === 'invite_joined' || type === 'invite_accepted') return 'friends';
   if (type === 'campus_league') return 'me';
   if (type === 'inbox') return 'inbox';
+  if (type === 'club') return 'inbox'; // 1.6.7: kulüp duvarında yazına tepki
   return null;
 }

@@ -80,6 +80,26 @@ export type EventName =
   | 'chat_cat'
   | 'chat_cat_send'
   | 'notif_ab'
+  | 'first_ab'
+  | 'status_share'
+  | 'passive_card'
+  | 'rgame_rematch_invite'
+  | 'rgame_rem_banner'
+  | 'selam_ask'
+  | 'moment_recent'
+  | 'quick_ab'
+  | 'quick_pick'
+  | 'quick_all'
+  | 'rgame_gg'
+  | 'friend_same_card'
+  | 'yesterday_card'
+  | 'moment_poll'
+  | 'dq_guess'
+  | 'promise'
+  | 'offwork_card'
+  | 'join_link'
+  | 'week_card'
+  | 'game_invite_sheet'
   | 'invite_step_shown'
   | 'invite_step_go'
   | 'invite_step_skip'
@@ -88,7 +108,20 @@ export type EventName =
   | 'dq_friend_react'
   | 'moment_match_show'
   | 'moment_match_act'
-  | 'rgame_emoji';
+  | 'rgame_emoji'
+  | 'name_ask_show'
+  | 'name_ask_save'
+  | 'name_ask_skip'
+  | 'extra_show'
+  | 'extra_pick'
+  | 'recipe_open'
+  | 'recipe_next'
+  | 'recipe_pick'
+  | 'weather_city'
+  | 'watch_pick'
+  | 'watch_skip'
+  | 'extra_open'
+  | 'listen_pick';
 
 type Props = Record<string, string | number | boolean | null>;
 
@@ -112,7 +145,7 @@ let flushing = false;
 let langCache: string | null = null;
 
 // 1.6.4s: hangi kod paketiyle açıldığını görmek için (güncelleme iniyor mu, hata verip geri mi dönüyor)
-export const BUNDLE_TAG = '166n';
+export const BUNDLE_TAG = '169l';
 function bundleInfo(): Props {
   try {
     return {

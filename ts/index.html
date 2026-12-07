@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Şu An</title>
+<style>html,body{margin:0;padding:0;background:transparent;}</style>
+</head>
+<body>
+<div id="w"></div>
+<script>
+  // 1.6.1: Bot koruması (Cloudflare Turnstile, görünmez mod).
+  // Uygulama bu sayfayı ekranda görünmeyen küçük bir pencerede açar; doğrulama sonucu (tek kullanımlık
+  // jeton) uygulamaya iletilir ve yeni misafir hesap açılırken Supabase'e gönderilir.
+  function send(o) {
+    try {
+      if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(o));
+    } catch (e) {}
+  }
+  function go() {
+    try {
+      turnstile.render('#w', {
+        sitekey: '0x4AAAAAAGkjWOa6GxnDVG4b',
+        action: 'anon_signup',
+        callback: function (t) { send({ token: t }); },
+        'error-callback': function (code) { send({ error: String(code || 'error') }); return true; },
+        'timeout-callback': function () { send({ error: 'timeout' }); },
+        'expired-callback': function () { send({ error: 'expired' }); },
+      });
+    } catch (e) {
+      send({ error: 'render' });
+    }
+  }
+  setTimeout(function () { if (!window.turnstile) send({ error: 'load' }); }, 15000);
+</script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=go&render=explicit" async defer></script>
+</body>
+</html>

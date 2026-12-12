@@ -17,7 +17,7 @@ const NAVY = '#0F2A52';
 const PEACH = '#F4B88A';
 const SOFT = '#C9D0E4';
 
-export type NudgeSource = 'ask' | 'react' | 'chat' | 'friend' | 'game' | 'pick' | 'selam'; // 1.6.5r: game · 1.6.6k: pick (A/B) · 1.6.8e: selam
+export type NudgeSource = 'ask' | 'react' | 'chat' | 'friend' | 'game' | 'pick' | 'selam' | 'similar' | 'together' | 'zaman'; // 1.7.0g: similar · together // 1.6.5r: game · 1.6.6k: pick (A/B) · 1.6.8e: selam
 type St = 'ask' | 'ok' | 'settings' | 'denied' | null;
 
 // Üst bileşen her çizimde yeniden kurulsa bile (Mesaj kutusundaki iç bileşenler) durum ve ölçüm korunsun

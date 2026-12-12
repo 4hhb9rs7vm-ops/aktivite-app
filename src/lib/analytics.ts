@@ -86,6 +86,9 @@ export type EventName =
   | 'rgame_rematch_invite'
   | 'rgame_rem_banner'
   | 'selam_ask'
+  | 'selam_back'
+  | 'survey'
+  | 'points_invite'
   | 'moment_recent'
   | 'quick_ab'
   | 'quick_pick'
@@ -99,10 +102,49 @@ export type EventName =
   | 'offwork_card'
   | 'join_link'
   | 'week_card'
+  | 'impression'
+  | 'an_type'
+  | 'familiar'
+  | 'ask_card'
+  | 'share_city'
+  | 'status_change_tap'
+  | 'friends_row'
+  | 'friends_row_send'
+  | 'invite_cta'
+  | 'gift_open'
+  | 'gift_send'
+  | 'gift_intro'
+  | 'invite_cta_shown'
+  | 'share_seg'
+  | 'idea'
+  | 'desk'
   | 'game_invite_sheet'
   | 'invite_step_shown'
   | 'invite_step_go'
   | 'invite_step_skip'
+  | 'invite_auto'
+  | 'captcha_signup' // 1.6.3: yeni misafir hesap açılırken bot doğrulama jetonu alındı mı
+  | 'widget_sync' // 1.6.3: Android widget'ı güncellendi
+  | 'similar_shown' // 1.6.9w: Sana benzeyenler kartı/listesi göründü
+  | 'similar_answer' // 1.6.9w: Kabul et / Bir daha gösterme
+  | 'similar_all' // 1.6.9w: Tümünü gör
+  | 'similar_first_msg' // 1.6.9w: eşleşme sonrası ilk mesaj
+  | 'chat_build_send' // 1.6.9x: cümle kurucuyla mesaj
+  | 'chat_msg_suggest' // 1.6.9x: "Ne demek istiyordun?" önerisi
+  | 'together_shown' // 1.6.9y: Birlikte kartı
+  | 'together_join'
+  | 'together_create'
+  | 'together_cheer'
+  | 'together_leave'
+  | 'together_done'
+  | 'zaman_open' // 1.7.0q: Şu An zamanı
+  | 'zaman_pick'
+  | 'zaman_hi'
+  | 'zaman_banner'
+  | 'together_phone_broken'
+  | 'together_to_similar'
+  | 'friend_card' // 1.6.9z: Arkadaş kartı açıldı
+  | 'chat_media_send' // 1.7.0a: sohbette müzik / dizi kartı
   | 'chat_picker_close'
   | 'dq_friends_view'
   | 'dq_friend_react'
@@ -145,7 +187,7 @@ let flushing = false;
 let langCache: string | null = null;
 
 // 1.6.4s: hangi kod paketiyle açıldığını görmek için (güncelleme iniyor mu, hata verip geri mi dönüyor)
-export const BUNDLE_TAG = '169l';
+export const BUNDLE_TAG = '164o';
 function bundleInfo(): Props {
   try {
     return {

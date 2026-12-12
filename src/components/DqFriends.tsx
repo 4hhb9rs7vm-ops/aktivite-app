@@ -1,6 +1,7 @@
 // 1.6.6f: Günün Sorusu sonucunda arkadaşların cevabı + tek dokunuşla hazır tepki (sohbete düşer).
-// Sadece kendin cevapladıysan görünür; hiç arkadaşın cevaplamadıysa bölüm hiç çıkmaz (sıralama yok).
-import { useEffect, useState } from 'react';
+// Sadece kendin cevapladıysan görünür (sıralama yok).
+// 1.6.3z: hiç arkadaşın cevaplamadıysa "Arkadaşın ne cevap verirdi?" + WhatsApp'tan sor (davet bağlantısıyla).
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 
@@ -14,11 +15,23 @@ import type { Lang } from '@/lib/i18n';
 type Row = { id: string; name: string; option: string };
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 
-export function DqFriends({ question, myKey, lang }: { question: DailyQuestion; myKey: string | null | undefined; lang: Lang }) {
+export function DqFriends({
+  question,
+  myKey,
+  lang,
+  onAsk,
+}: {
+  question: DailyQuestion;
+  myKey: string | null | undefined;
+  lang: Lang;
+  onAsk?: () => Promise<void> | void;
+}) {
   const tr = (lang as string) !== 'en';
   const [rows, setRows] = useState<Row[] | null>(null);
   const [st, setSt] = useState<Record<string, 'busy' | 'ok' | 'err'>>({});
   const [guesses, setGuesses] = useState<Record<string, string>>({}); // 1.6.9k: 21:00 öncesi tahminlerim
+  const [asking, setAsking] = useState(false);
+  const emptyLogged = useRef(false);
 
   useEffect(() => {
     let alive = true;
@@ -39,7 +52,44 @@ export function DqFriends({ question, myKey, lang }: { question: DailyQuestion; 
     };
   }, [question.id]);
 
-  if (!rows || !rows.length) return null;
+  if (!rows) return null;
+  if (!rows.length) {
+    if (!onAsk) return null;
+    if (!emptyLogged.current) {
+      emptyLogged.current = true;
+      track('invite_cta_shown', { src: 'dq_empty' });
+    }
+    return (
+      <View style={s.box}>
+        <Text style={s.kick}>{tr ? 'ARKADAŞLARIN' : 'YOUR FRIENDS'}</Text>
+        <View style={s.row}>
+          <Text style={{ fontSize: 26 }}>🤔</Text>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={s.name}>{tr ? 'Arkadaşın ne cevap verirdi?' : 'What would your friend answer?'}</Text>
+            <Text style={s.ans} numberOfLines={2}>
+              {tr ? 'Soruyu ona gönder, aynı kulüpte misiniz görün.' : "Send them the question and see if you're in the same club."}
+            </Text>
+          </View>
+        </View>
+        <Pressable
+          onPress={async () => {
+            if (asking) return;
+            Haptics.selectionAsync().catch(() => {});
+            setAsking(true);
+            try {
+              await onAsk();
+            } finally {
+              setAsking(false);
+            }
+          }}
+          style={({ pressed }) => [s.wa, pressed && { opacity: 0.85 }]}
+          accessibilityRole="button"
+        >
+          {asking ? <ActivityIndicator color="#ffffff" /> : <Text style={s.waText}>{tr ? "WhatsApp'tan sor" : 'Ask on WhatsApp'}</Text>}
+        </Pressable>
+      </View>
+    );
+  }
 
   async function react(r: Row, key: string) {
     if (st[r.id] === 'busy' || st[r.id] === 'ok') return;
@@ -118,4 +168,6 @@ const s = StyleSheet.create({
   done: { fontFamily: F.bold, fontSize: 12.5, color: '#86EFAC' },
   err: { fontFamily: F.medium, fontSize: 12, color: 'rgba(255,255,255,0.6)' },
   foot: { fontFamily: F.medium, fontSize: 11.5, color: 'rgba(255,255,255,0.5)' },
+  wa: { backgroundColor: '#25D366', borderRadius: 12, paddingVertical: 11, alignItems: 'center', justifyContent: 'center', minHeight: 42 },
+  waText: { fontFamily: F.bold, fontSize: 14, color: '#ffffff' },
 });

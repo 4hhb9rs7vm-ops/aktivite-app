@@ -1,55 +1,34 @@
-// 1.6.6n: Davetle gelenler için ilk açılış adımı.
-// Sorun: davet linki uygulama yüklü değilse mağazaya gidiyor, yüklemede kod kayboluyor; kişi arkadaşsız başlıyordu.
-// Çözüm: (1) Android'de davet sayfası "İndir"e basınca kodu panoya kopyalar, uygulama ilk açılışta panoda bulursa
-// "Ahmet seni çağırdı" kartını gösterir. (2) Bulamazsa "Seni bir arkadaşın mı çağırdı?" diye sorar, kod elle girilir.
-// Kod girilince mevcut davet ekranına (/davet) gider; görünen ad, istek ve onay orada (değişmedi).
-// Yalnızca hesabı 24 saatten yeni ve henüz arkadaşı olmayanlara, bir kez gösterilir.
-import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+// 1.6.9v: Davetle gelenler için ilk açılış (kodsuz).
+// Eskiden herkese "Seni bir arkadaşın mı çağırdı? Kodu gir" soruluyordu; çoğu reklamdan gelen kişiydi, kod girenlerin
+// yarısından fazlası hata alıyordu. Artık kod sorulmuyor:
+//  (1) Android: davet sayfası mağazaya "c=K472&n=Ahmet" kurulum bilgisiyle gider; ilk açılışta okunur ve
+//      doğrudan davet ekranına (/davet) geçilir — orada ad sorulur, arkadaşlık kurulur. (expo-application gerekir, 1.6.1)
+//  (2) Bilgi yoksa (iPhone ya da eski sürüm): sunucu aynı ağdan son 45 dakikada tek bir davet linkine dokunulduğunu
+//      görürse "Ahmet seni çağırdı" kartı çıkar. Tahmin olduğu için kişi onaylar ("Bu ben değilim" de diyebilir).
+//  Hiçbiri yoksa hiçbir şey gösterilmez.
+// Yalnızca hesabı 24 saatten yeni ve henüz arkadaşı olmayanlara, bir kez bakılır.
+import { useEffect, useState } from 'react';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 
 import type { Lang } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import { getFriends } from '@/lib/friends';
-import { cleanCode, isValidCode } from '@/lib/invite';
+import { matchInvite, readReferrerInvite } from '@/lib/invite';
 import { track } from '@/lib/analytics';
 
-const KEY = 'invite_step_v1';
+const KEY = 'invite_step_v2';
 const NEW_MS = 24 * 60 * 60 * 1000;
 const NAVY = '#0F2A52';
 const PEACH = '#F4B88A';
 const F = { regular: 'DMSans_400Regular', medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 
-// Panodaki metinden davet kodunu ve (varsa) davet edenin adını çıkar.
-// Davet sayfası "SUANDAVET:K472:Ahmet" kopyalar; WhatsApp mesajı ya da link kopyalanmışsa onlar da tanınır.
-export function parseInviteText(raw: string): { code: string; name: string } | null {
-  const s = (raw || '').slice(0, 600);
-  let m = s.match(/SUANDAVET:([A-Za-z][0-9]{3})(?::([^\n]{1,24}))?/);
-  if (m) return { code: m[1].toUpperCase(), name: (m[2] || '').trim() };
-  m = s.match(/aktivite-app\/d\/\?c=([A-Za-z][0-9]{3})(?:&n=([^&\s]{1,60}))?/);
-  if (m) {
-    let n = '';
-    try {
-      n = m[2] ? decodeURIComponent(m[2]).slice(0, 24) : '';
-    } catch {}
-    return { code: m[1].toUpperCase(), name: n };
-  }
-  m = s.match(/(?:Davet kodum|kodu gir|invite code)[^A-Za-z0-9]{0,4}([A-Za-z][0-9]{3})\b/i);
-  if (m) return { code: m[1].toUpperCase(), name: '' };
-  return null;
-}
-
 export function InviteJoinStep({ lang }: { lang: Lang }) {
   const tr = (lang as string) === 'tr';
   const router = useRouter();
-  const [phase, setPhase] = useState<'hidden' | 'ask' | 'found'>('hidden');
-  const [code, setCode] = useState('');
-  const [name, setName] = useState('');
-  const [err, setErr] = useState('');
-  const auto = useRef(false);
+  const [found, setFound] = useState<{ code: string; name: string } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -68,144 +47,94 @@ export function InviteJoinStep({ lang }: { lang: Lang }) {
           await AsyncStorage.setItem(KEY, 'has_friends');
           return;
         }
-        let found: { code: string; name: string } | null = null;
-        // iPhone'da panoyu okumak sistem uyarısı açar; orada yalnızca elle giriş
-        if (Platform.OS === 'android') {
-          const txt = await Clipboard.getStringAsync().catch(() => '');
-          found = parseInviteText(txt);
-          if (found && !isValidCode(found.code)) found = null;
-        }
+        // (1) Mağaza kurulum bilgisi: kesin, doğrudan davet ekranına
+        const ref = await readReferrerInvite();
         if (!alive) return;
-        auto.current = !!found;
-        if (found) {
-          setCode(found.code);
-          setName(found.name);
-          setPhase('found');
-        } else setPhase('ask');
-        track('invite_step_shown', { auto: !!found });
+        if (ref) {
+          await AsyncStorage.setItem(KEY, 'referrer');
+          track('invite_auto', { step: 'found', via: 'referrer' });
+          const n = ref.name ? `&n=${encodeURIComponent(ref.name)}` : '';
+          router.push(`/davet?c=${ref.code}${n}&auto=referrer` as any);
+          return;
+        }
+        // (2) Tahmini eşleştirme: onaylı
+        const m = await matchInvite();
+        if (!alive) return;
+        await AsyncStorage.setItem(KEY, m ? 'match' : 'none');
+        if (m) {
+          track('invite_auto', { step: 'found', via: 'match' });
+          setFound(m);
+        }
       } catch {}
     }, 900);
     return () => {
       alive = false;
       clearTimeout(t);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function go(c: string) {
-    const clean = cleanCode(c);
-    if (!isValidCode(clean)) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-      setErr(tr ? 'Kod 1 harf ve 3 rakam olmalı, ör. K472' : 'The code is 1 letter and 3 digits, e.g. K472');
-      return;
-    }
+  function accept() {
+    if (!found) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    AsyncStorage.setItem(KEY, 'done').catch(() => {});
-    track('invite_step_go', { auto: auto.current });
-    if (auto.current) Clipboard.setStringAsync('').catch(() => {}); // aynı kod tekrar bulunmasın
-    setPhase('hidden');
-    const n = name ? `&n=${encodeURIComponent(name)}` : '';
-    setTimeout(() => router.push(`/davet?c=${clean}${n}` as any), 250);
+    track('invite_auto', { step: 'match_yes', via: 'match' });
+    const n = found.name ? `&n=${encodeURIComponent(found.name)}` : '';
+    const c = found.code;
+    setFound(null);
+    setTimeout(() => router.push(`/davet?c=${c}${n}&auto=match` as any), 250);
   }
 
-  function skip() {
+  function notMe() {
     Haptics.selectionAsync().catch(() => {});
-    AsyncStorage.setItem(KEY, 'skip').catch(() => {});
-    track('invite_step_skip', { auto: auto.current });
-    setPhase('hidden');
+    track('invite_auto', { step: 'match_no', via: 'match' });
+    setFound(null);
   }
 
-  if (phase === 'hidden') return null;
+  if (!found) return null;
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={skip} statusBarTranslucent>
-      <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        {phase === 'found' ? (
-          <View style={s.card}>
-            <View style={s.av}>
-              <Text style={{ fontSize: 40 }}>👋</Text>
-            </View>
-            <Text style={s.cardTitle}>
-              {name ? (tr ? `${name} seni çağırdı` : `${name} invited you`) : tr ? 'Bir arkadaşın seni çağırdı' : 'A friend invited you'}
-            </Text>
-            <Text style={s.cardText}>
-              {tr
-                ? 'Arkadaş olunca birbirinizin anını görür, hazır mesajlarla yazışır ve oyun oynarsınız.'
-                : 'As friends you see each other’s moments, send quick messages and play games.'}
-            </Text>
-            <Text style={s.codeSmall}>{tr ? `Davet kodu: ${code}` : `Invite code: ${code}`}</Text>
-            <Pressable onPress={() => go(code)} style={({ pressed }) => [s.btn, pressed && { opacity: 0.85 }]} accessibilityRole="button">
-              <Text style={s.btnText}>{tr ? 'Arkadaş ol' : 'Become friends'}</Text>
-            </Pressable>
-            <Pressable onPress={skip} hitSlop={10} accessibilityRole="button">
-              <Text style={s.skipDark}>{tr ? 'Şimdi değil' : 'Not now'}</Text>
-            </Pressable>
+    <Modal visible transparent animationType="fade" onRequestClose={notMe} statusBarTranslucent>
+      <View style={s.root}>
+        <View style={s.card}>
+          <View style={s.av}>
+            <Text style={{ fontSize: 40 }}>👋</Text>
           </View>
-        ) : (
-          <View style={s.full}>
-            <Text style={s.emoji}>🤝</Text>
-            <Text style={s.title}>{tr ? 'Seni bir arkadaşın mı çağırdı?' : 'Did a friend invite you?'}</Text>
-            <Text style={s.text}>{tr ? 'Davet mesajındaki 4 haneli kodu gir, hemen bağlanın.' : 'Enter the 4-character code from the invite message.'}</Text>
-            <TextInput
-              value={code}
-              onChangeText={(v) => {
-                setErr('');
-                setCode(cleanCode(v));
-              }}
-              placeholder="K472"
-              placeholderTextColor="rgba(255,255,255,0.35)"
-              autoCapitalize="characters"
-              autoCorrect={false}
-              maxLength={4}
-              style={s.input}
-              returnKeyType="go"
-              onSubmitEditing={() => go(code)}
-              accessibilityLabel={tr ? 'Davet kodu' : 'Invite code'}
-            />
-            <Text style={s.hint}>{err || (tr ? 'Kod WhatsApp mesajında yazıyor: "Davet kodum: K472"' : 'It’s in the message: "My invite code: K472"')}</Text>
-            <View style={{ flex: 1 }} />
-            <Pressable
-              onPress={() => go(code)}
-              style={({ pressed }) => [s.btn, code.length < 4 && { opacity: 0.5 }, pressed && { opacity: 0.85 }]}
-              accessibilityRole="button"
-            >
-              <Text style={s.btnText}>{tr ? 'Devam' : 'Continue'}</Text>
-            </Pressable>
-            <Pressable onPress={skip} hitSlop={10} accessibilityRole="button">
-              <Text style={s.skip}>{tr ? 'Kodum yok, devam et' : 'No code, continue'}</Text>
-            </Pressable>
-          </View>
-        )}
-      </KeyboardAvoidingView>
+          <Text style={s.cardTitle}>
+            {found.name ? (tr ? `${found.name} seni çağırdı` : `${found.name} invited you`) : tr ? 'Bir arkadaşın seni çağırdı' : 'A friend invited you'}
+          </Text>
+          <Text style={s.cardText}>
+            {tr
+              ? 'Arkadaş olunca birbirinizin anını görür, hazır mesajlarla yazışır ve oyun oynarsınız.'
+              : 'As friends you see each other’s moments, send quick messages and play games.'}
+          </Text>
+          <Pressable onPress={accept} style={({ pressed }) => [s.btn, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+            <Text style={s.btnText}>{tr ? 'Arkadaş ol' : 'Become friends'}</Text>
+          </Pressable>
+          <Pressable onPress={notMe} hitSlop={10} accessibilityRole="button">
+            <Text style={s.skipDark}>{tr ? 'Bu ben değilim' : "That's not me"}</Text>
+          </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
 
 const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: NAVY, justifyContent: 'center', paddingHorizontal: 24 },
-  full: { flex: 1, paddingTop: 90, paddingBottom: 40 },
-  emoji: { fontSize: 54, textAlign: 'center' },
-  title: { fontFamily: F.bold, fontSize: 24, color: '#FFFFFF', textAlign: 'center', marginTop: 16, lineHeight: 30 },
-  text: { fontFamily: F.regular, fontSize: 15, color: '#C9D0E4', textAlign: 'center', marginTop: 8, lineHeight: 21 },
-  input: {
-    alignSelf: 'center',
-    width: 200,
-    marginTop: 28,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    paddingVertical: 14,
-    textAlign: 'center',
-    fontFamily: F.bold,
-    fontSize: 32,
-    letterSpacing: 10,
-    color: NAVY,
-  },
-  hint: { fontFamily: F.regular, fontSize: 12.5, color: '#C9D0E4', textAlign: 'center', marginTop: 10 },
+  root: { flex: 1, backgroundColor: 'rgba(15,42,82,0.92)', justifyContent: 'center', paddingHorizontal: 24 },
   btn: { backgroundColor: PEACH, borderRadius: 16, paddingVertical: 15, alignItems: 'center', marginTop: 18 },
   btnText: { fontFamily: F.bold, fontSize: 16, color: NAVY },
-  skip: { fontFamily: F.medium, fontSize: 14, color: '#C9D0E4', textAlign: 'center', marginTop: 14 },
   card: { backgroundColor: '#FFFFFF', borderRadius: 22, padding: 22, alignItems: 'stretch' },
-  av: { width: 76, height: 76, borderRadius: 38, backgroundColor: '#FFE3CF', alignSelf: 'center', alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: PEACH },
+  av: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    backgroundColor: '#FFE3CF',
+    alignSelf: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 3,
+    borderColor: PEACH,
+  },
   cardTitle: { fontFamily: F.bold, fontSize: 21, color: NAVY, textAlign: 'center', marginTop: 12 },
   cardText: { fontFamily: F.regular, fontSize: 14, color: '#6B7280', textAlign: 'center', marginTop: 6, lineHeight: 20 },
-  codeSmall: { fontFamily: F.medium, fontSize: 12.5, color: '#9AA0B4', textAlign: 'center', marginTop: 8 },
   skipDark: { fontFamily: F.medium, fontSize: 14, color: '#6B7280', textAlign: 'center', marginTop: 14 },
 });

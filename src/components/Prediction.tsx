@@ -25,6 +25,8 @@ import {
   claimWelcomePoints,
   WELCOME_POINTS,
   checkInviteBonus,
+  INVITE_POINTS,
+  INVITE_BONUS5,
   onBonusMoment,
   takeBonusMoment,
   type BonusMoment,
@@ -36,6 +38,8 @@ import { CampusPointsHost } from '@/components/CampusLeague';
 import { celebratedThisSession, noteCelebration, setOverlayBusy, whenOverlayFree } from '@/lib/overlay';
 import { isFirstDay, isNewUser } from '@/lib/firstRun';
 import { track } from '@/lib/analytics';
+import { inviteViaWhatsApp } from '@/lib/invite';
+import { ensureSession, supabase } from '@/lib/supabase';
 
 const NAVY = '#0F1530';
 const INK = '#16161A';
@@ -251,6 +255,33 @@ export function PredictionSheet({
   const [hdrSize, setHdrSize] = useState<{ w: number; h: number } | null>(null);
   const insets = useSafeAreaInsets();
   const [howOpen, setHowOpen] = useState(false);
+  // 164n: davet en üstte — bağlantımla gelen kişi sayısı (5'te +50 bonus)
+  const [invN, setInvN] = useState<number | null>(null);
+  const [invBusy, setInvBusy] = useState(false);
+  useEffect(() => {
+    let on = true;
+    (async () => {
+      try {
+        if (!(await ensureSession())) return;
+        const { data, error } = await supabase.rpc('my_invite_count');
+        if (on && !error && typeof data === 'number') setInvN(data);
+      } catch {}
+    })();
+    track('points_invite', { act: 'show' });
+    return () => {
+      on = false;
+    };
+  }, []);
+  async function invite() {
+    if (invBusy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setInvBusy(true);
+    track('points_invite', { act: 'tap', n: invN ?? -1 });
+    try {
+      await inviteViaWhatsApp('points', lang);
+    } catch {}
+    setInvBusy(false);
+  }
   useEffect(() => {
     setOverlayBusy('prediction', true);
     return () => setOverlayBusy('prediction', false);
@@ -339,6 +370,40 @@ export function PredictionSheet({
             </Pressable>
           </View>
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8 }}>
+            {/* 164n: en kritik puan yolu en üstte — arkadaşını davet et */}
+            <View style={styles.inv}>
+              <View style={styles.invTop}>
+                <Text style={styles.invEmoji}>💌</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.invTitle}>{T ? 'Arkadaşını davet et' : 'Invite a friend'}</Text>
+                  <Text style={styles.invSub}>
+                    {T
+                      ? `Linkinle gelen her arkadaş için ikinize de +${INVITE_POINTS} · 5. arkadaşında +${INVITE_BONUS5} bonus`
+                      : `+${INVITE_POINTS} for both of you per friend who joins · +${INVITE_BONUS5} bonus at your 5th`}
+                  </Text>
+                </View>
+                <Text style={styles.invPts}>+{INVITE_POINTS}</Text>
+              </View>
+              {invN !== null ? (
+                <View style={styles.invProg}>
+                  <View style={styles.invBar}>
+                    <View style={[styles.invFill, { width: `${(Math.min(invN, 5) / 5) * 100}%` }]} />
+                  </View>
+                  <Text style={styles.invCount}>
+                    {invN >= 5 ? (T ? `${invN} arkadaş · bonus alındı 🎉` : `${invN} friends · bonus earned 🎉`) : `${invN} / 5`}
+                  </Text>
+                </View>
+              ) : null}
+              <Pressable
+                onPress={invite}
+                disabled={invBusy}
+                style={({ pressed }) => [styles.invBtn, (pressed || invBusy) && { opacity: 0.85 }]}
+                accessibilityRole="button"
+              >
+                <Ionicons name="logo-whatsapp" size={18} color="#ffffff" />
+                <Text style={styles.invBtnText}>{T ? 'Davet linkini gönder' : 'Send your invite link'}</Text>
+              </Pressable>
+            </View>
             {/* Üst kart */}
             <View
               style={styles.hdr}
@@ -548,17 +613,30 @@ export function PredictionSheet({
             >
               <View style={{ flex: 1 }}>
                 <Text style={styles.howTitle}>{T ? 'Nasıl kazanılır?' : 'How to earn'}</Text>
-                <Text style={styles.howSub}>{T ? 'Puanlar, seriler ve Keskin Göz rozeti' : 'Points, streaks and the Sharp Eye badge'}</Text>
+                <Text style={styles.howSub}>{T ? 'Her gün, arkadaşlarla ve bir kerelik' : 'Every day, with friends and one-time'}</Text>
               </View>
               <Ionicons name={howOpen ? 'chevron-up' : 'chevron-down'} size={18} color={MUTED} />
             </Pressable>
             {howOpen ? (
               <View style={styles.rules}>
+                {/* 164n: sunucudaki gerçek puan kuralları (points_ledger), gruplu */}
+                <Text style={styles.grp}>{T ? 'HER GÜN' : 'EVERY DAY'}</Text>
                 <Rule label={T ? 'Günün ilk anını seç' : 'Pick your first moment of the day'} pts="+5" />
                 <Rule label={T ? 'Günün Sorusu’nu cevapla' : 'Answer the Question of the Day'} pts="+5" />
-                <Rule label={T ? 'Tahminin tutsun (tutmazsa +1)' : 'Guess right (+1 if not)'} pts={`+${POINTS_HIT}`} />
+                <Rule label={T ? 'Tahminin tutsun' : 'Guess right'} sub={T ? 'Tutmazsa +1 · 21:00’de belli olur' : '+1 if not · revealed at 21:00'} pts={`+${POINTS_HIT}`} />
+                <Rule label={T ? 'Şu An’ı paylaş' : 'Share Şu An'} sub={T ? 'İlk paylaşım +100, sonra paylaştığın her gün' : 'First share +100, then every day you share'} pts="+10" />
+                <Text style={styles.grp}>{T ? 'ARKADAŞLARLA' : 'WITH FRIENDS'}</Text>
+                <Rule label={T ? 'Arkadaşını davet et' : 'Invite a friend'} sub={T ? `İkinize de · 5. arkadaşında +${INVITE_BONUS5} bonus` : `For both of you · +${INVITE_BONUS5} at your 5th`} pts={`+${INVITE_POINTS}`} />
+                <Rule label={T ? 'Yeni arkadaş edin' : 'Make a new friend'} sub={T ? '“Sana benzeyenler”den +30 · günde 3' : '+30 from “Like you” · 3 a day'} pts="+20" />
+                <Rule label={T ? 'Mesajına cevap gelsin' : 'Get a reply to your message'} sub={T ? 'Günde 5' : '5 a day'} pts="+10" />
+                <Rule label={T ? 'Oyun kazan' : 'Win a game'} sub={T ? 'Kaybetsen de +5 · günde 3' : '+5 even if you lose · 3 a day'} pts="+10" />
+                <Rule label={T ? 'Birlikte’yi tamamla' : 'Finish a Together session'} sub={T ? 'Günde 3' : '3 a day'} pts="+15" />
+                <Text style={styles.grp}>{T ? 'BİR KERELİK' : 'ONE TIME'}</Text>
+                <Rule label={T ? 'Takma adını seç' : 'Pick a nickname'} pts="+20" />
+                <Rule label={T ? 'Yaşını ekle' : 'Add your age'} pts="+10" />
+                <Text style={styles.grp}>{T ? 'SERİ VE ROZET' : 'STREAKS AND BADGES'}</Text>
                 <Rule label={T ? 'Üst üste 3 / 7 / 14 / 30 gün' : '3 / 7 / 14 / 30 days in a row'} pts="+10 / 30 / 50 / 100" />
-                <Rule label={T ? 'Rozet kazan' : 'Earn a badge'} pts="+25 / 50" />
+                <Rule label={T ? 'Rozet kazan' : 'Earn a badge'} pts="+12 / 25" />
                 <Text style={styles.note}>
                   {T
                     ? 'Puanların hiç silinmez, birikir. Seri bozulursa yeniden başlar ama kazandığın puanlar kalır. Haftalık tahmin sıralamasında en iyi %10 Keskin Göz rozetini alır.'
@@ -597,10 +675,13 @@ function Ring({ pct, label }: { pct: number; label: string }) {
   );
 }
 
-function Rule({ label, pts }: { label: string; pts: string }) {
+function Rule({ label, pts, sub }: { label: string; pts: string; sub?: string }) {
   return (
     <View style={styles.rule}>
-      <Text style={styles.ruleText}>{label}</Text>
+      <View style={{ flex: 1, paddingRight: 10 }}>
+        <Text style={styles.ruleText}>{label}</Text>
+        {sub ? <Text style={styles.ruleSub}>{sub}</Text> : null}
+      </View>
       <Text style={styles.rulePts}>{pts}</Text>
     </View>
   );
@@ -938,8 +1019,8 @@ export function BonusMomentHost() {
         : 'A friend joined through your link';
   const body = share
     ? T
-      ? 'Bağlantından katılan her arkadaş için ikiniz de 50 puan kazanırsınız.'
-      : 'For every friend who joins through your link, you both get 50 points.'
+      ? `Bağlantından katılan her arkadaş için ikiniz de ${INVITE_POINTS} puan kazanırsınız. 5. arkadaşında +${INVITE_BONUS5} bonus.`
+      : `For every friend who joins through your link, you both get ${INVITE_POINTS} points. +${INVITE_BONUS5} bonus at your 5th.`
     : T
       ? 'Davet puanı ikinize de yazıldı. Yeni arkadaş, yeni puan.'
       : 'Invite points went to both of you. New friend, new points.';
@@ -1182,8 +1263,22 @@ const styles = StyleSheet.create({
   trackLabels: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
   trackLabel: { fontFamily: F.regular, fontSize: 11.5, color: MUTED },
   status: { fontFamily: F.bold, fontSize: 15, lineHeight: 21, color: INK, marginTop: 14 },
-  rules: { marginTop: 14, gap: 8 },
-  rule: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#F6F7FB', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 },
+  rules: { marginTop: 14, gap: 6 },
+  rule: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#F6F7FB', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 },
+  ruleSub: { fontFamily: F.regular, fontSize: 11.5, color: MUTED, marginTop: 2 },
+  grp: { fontFamily: F.bold, fontSize: 11, letterSpacing: 1.2, color: MUTED, marginTop: 8, marginLeft: 2 },
+  inv: { backgroundColor: '#EEEDFB', borderRadius: 20, padding: 16, marginBottom: 14 },
+  invTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  invEmoji: { fontSize: 28 },
+  invTitle: { fontFamily: F.bold, fontSize: 16, color: INK },
+  invSub: { fontFamily: F.regular, fontSize: 12.5, lineHeight: 17, color: '#4B4E5A', marginTop: 2 },
+  invPts: { fontFamily: F.bold, fontSize: 18, color: ACCENT },
+  invProg: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 },
+  invBar: { flex: 1, height: 8, borderRadius: 4, backgroundColor: '#ffffff', overflow: 'hidden' },
+  invFill: { height: 8, borderRadius: 4, backgroundColor: ACCENT },
+  invCount: { fontFamily: F.bold, fontSize: 12.5, color: ACCENT },
+  invBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, height: 46, borderRadius: 14, backgroundColor: ACCENT, marginTop: 12 },
+  invBtnText: { fontFamily: F.bold, fontSize: 15, color: '#ffffff' },
   ruleText: { fontFamily: F.medium, fontSize: 14, color: INK },
   rulePts: { fontFamily: F.bold, fontSize: 14, color: ACCENT },
   note: { fontFamily: F.regular, fontSize: 12.5, lineHeight: 18, color: MUTED, marginTop: 12 },

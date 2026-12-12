@@ -4,6 +4,10 @@
 import { useEffect, useState } from 'react';
 import { BADGE_BY_ID, BADGES, getEarnedBadges, onBadgesChanged, type BadgeId } from '@/lib/badges';
 import { WeekCard } from '@/components/DailyHooks';
+import { AnTypeCard, ImpressionCard } from '@/components/Belonging';
+import { ShareToggles } from '@/components/ShareProfile';
+import { IdeaCard } from '@/components/Ideas';
+import { normTr, POPULAR_CITIES } from '@/lib/share';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -75,7 +79,7 @@ const T = {
     title: 'Ben',
     privacyTitle: 'Gizliliğin',
     privacyNote:
-      'Görünen adını yalnızca arkadaşların görür. Durum, yaş, şehir, ülke, cinsiyet ve üniversite ise yalnızca onay verirsen, oranları hesaplamak için anonim olarak kullanılır.',
+      'Görünen adını yalnızca arkadaşların görür. Durum, yaş, şehir, ülke, cinsiyet ve üniversite ise yalnızca onay verirsen, oranları hesaplamak için anonim olarak kullanılır. Şehrini ya da durumunu aşağıdan açarsan onu da sadece arkadaşların görür.',
     nameHint: 'Görünen adın. Sadece arkadaşların görür.',
     namePlaceholder: 'Görünen ad seç',
     nameEmptyHint: 'Arkadaşlarına görünecek adı sen seçersin.',
@@ -144,7 +148,7 @@ const T = {
     title: 'Me',
     privacyTitle: 'Your privacy',
     privacyNote:
-      'Only your friends see your display name. Status, age, city, country, gender and university are used anonymously to calculate the percentages, and only if you agree.',
+      'Only your friends see your display name. Status, age, city, country, gender and university are used anonymously to calculate the percentages, and only if you agree. If you turn on city or status sharing below, only your friends see it.',
     nameHint: 'Your display name. Only your friends see it.',
     namePlaceholder: 'Choose a display name',
     nameEmptyHint: 'You choose the name your friends will see.',
@@ -344,9 +348,10 @@ export function MeTab({
     emptyText?: string;
   } | null = null;
 
+  // 1.6.9s: Türkçe harf farkına takılmayan arama (Istanbul / istanbul / İstanbul hepsi bulur)
   const filterBy = (opts: PickOption[]) => (q: string) => {
-    const query = q.trim().toLocaleLowerCase(locale);
-    return query ? opts.filter((o) => o.label.toLocaleLowerCase(locale).includes(query)) : opts;
+    const query = normTr(q);
+    return query ? opts.filter((o) => normTr(o.label).includes(query)) : opts;
   };
 
   if (picker === 'occupation') {
@@ -397,7 +402,8 @@ export function MeTab({
       title: t.pickCity,
       placeholder: t.searchCity,
       selected: profile.city,
-      getOptions: filterBy(cities.map((c) => ({ value: c, label: c }))),
+      // 1.6.9s: en çok seçilen iller listenin başında
+      getOptions: filterBy([...POPULAR_CITIES.filter((c) => cities.includes(c)), ...cities.filter((c) => !POPULAR_CITIES.includes(c))].map((c) => ({ value: c, label: c }))),
       onPick: (v) => {
         onProfileChange({ ...profile, city: v });
         setPicker(null);
@@ -555,6 +561,9 @@ export function MeTab({
           ))}
         </View>
 
+        {/* 1.6.9q: şehrini / durumunu arkadaşlarına göster (varsayılan kapalı) */}
+        {FRIENDS_TAB_ENABLED && friendsSetup ? <ShareToggles lang={lang} profileCityValue={profile.city ?? null} segment={segmentOf(me)} /> : null}
+
         {/* Ruh hali paylaşımı (arkadaşlar özelliği açıkken) */}
         {FRIENDS_TAB_ENABLED ? (
           <View style={styles.toggleCard}>
@@ -588,6 +597,11 @@ export function MeTab({
         </View>
 
         {/* 1.6.9l: haftalık an karnesi + son 3 anın */}
+        {/* 1.6.9n: başkalarının sende gördüğü + an tipin */}
+        {/* 1.6.9u: öneri kartı */}
+        <IdeaCard lang={lang} />
+        <ImpressionCard lang={lang} />
+        <AnTypeCard lang={lang} />
         {weekHistory ? <WeekCard history={weekHistory} lang={lang} /> : null}
 
         {/* 1.6.9h: Rozetler (Mesajlar'ın dibinden buraya taşındı, her zaman görünür) */}
@@ -856,7 +870,7 @@ function PickerSheet({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
-      <KeyboardAvoidingView style={styles.sheetWrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={styles.sheetWrap} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Kapat" />
         <View style={[styles.sheet, searchable ? { height: '78%' } : { maxHeight: '78%' }]}>
           <View style={styles.grabber} />

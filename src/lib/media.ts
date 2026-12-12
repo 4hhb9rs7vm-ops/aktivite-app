@@ -83,3 +83,36 @@ export function mediaLine(
   }
   return null;
 }
+
+// 1.7.0b: Sanatçı araması: önce uygulamadaki liste; azsa Deezer'dan canlı (sunucu "medya-ara" üzerinden).
+// Deezer sonuçları sunucuda listeye eklenir; böylece sohbet kartında ve "Ne dinliyorsun"da aynı kayıt kullanılır.
+export async function searchArtistsLive(q: string): Promise<{ qid: string; name: string }[]> {
+  const v = q.trim();
+  if (v.length < 2) return [];
+  let local: { qid: string; name: string }[] = [];
+  try {
+    if (!(await ensureSession())) return [];
+    const { data } = await supabase.rpc('search_artists', { p_q: v });
+    local = Array.isArray(data) ? data.map((x: any) => ({ qid: String(x.qid), name: String(x.name) })) : [];
+  } catch {}
+  if (local.length >= 6) return local;
+  try {
+    const { data } = await supabase.functions.invoke('medya-ara', { body: { q: v } });
+    const live: { qid: string; name: string }[] = Array.isArray((data as any)?.items) ? (data as any).items.map((x: any) => ({ qid: String(x.qid), name: String(x.name) })) : [];
+    const seen = new Set(local.map((x) => x.name.toLocaleLowerCase('tr-TR')));
+    // canlı sonuçlar popülerlik sırasıyla gelir; listede zaten olan isimler tekrar eklenmez
+    const merged = [...local];
+    for (const x of live) {
+      const k = x.name.toLocaleLowerCase('tr-TR');
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push(x);
+      }
+    }
+    // tam eşleşen önce
+    const lk = v.toLocaleLowerCase('tr-TR');
+    return merged.sort((a, b) => Number(b.name.toLocaleLowerCase('tr-TR').startsWith(lk)) - Number(a.name.toLocaleLowerCase('tr-TR').startsWith(lk))).slice(0, 12);
+  } catch {
+    return local;
+  }
+}

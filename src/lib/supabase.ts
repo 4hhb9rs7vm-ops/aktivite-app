@@ -2,6 +2,8 @@ import 'react-native-url-polyfill/auto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 
+import { getCaptchaToken, lastCaptchaReason } from './captcha';
+
 export const supabase = createClient(
   'https://ibnvwdcrxpxcquzvveue.supabase.co',
   'sb_publishable_5yJrrpfjymf4ZzFv9BXx5Q_05uwKbkR',
@@ -60,7 +62,18 @@ export function ensureSession(): Promise<boolean> {
         if (r.data.session) return true;
         if (r.error && isTransient(r.error)) return false;
       }
-      const { error: e2 } = await supabase.auth.signInAnonymously();
+      // 1.6.1: bot koruması. Jeton alınabildiyse gönderilir; alınamadıysa (eski sürüm, ağ sorunu)
+      // jetonsuz denenir. Sunucuda CAPTCHA açıksa jetonsuz deneme reddedilir ve sonra tekrar denenir.
+      const captchaToken = await getCaptchaToken().catch(() => null);
+      const { error: e2 } = await supabase.auth.signInAnonymously(captchaToken ? { options: { captchaToken } } : undefined);
+      // Ölçüm: doğrulama jetonu alınabildi mi (yalnızca hesap açılabildiyse yazılabilir)
+      if (!e2)
+        setTimeout(() => {
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            require('./analytics').track('captcha_signup', { token: !!captchaToken, why: captchaToken ? 'ok' : lastCaptchaReason() });
+          } catch {}
+        }, 4000);
       return !e2;
     })()
       .catch(() => false)

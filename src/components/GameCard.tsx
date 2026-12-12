@@ -176,8 +176,8 @@ export function GameCard({
     game.status === 'done' && game.state?.end
       ? game.state.end === 'timeout'
         ? game.winner === 'me'
-          ? tr ? '⏳ Rakibin 10 dakika içinde oynamadı.' : "⏳ Your opponent didn't move for 10 minutes."
-          : tr ? '⏳ 10 dakika hamle yapmadığın için oyun bitti.' : "⏳ You didn't move for 10 minutes."
+          ? tr ? '⏳ Rakibin 2 dakika içinde oynamadı.' : "⏳ Your opponent didn't move for 2 minutes."
+          : tr ? '⏳ 2 dakika hamle yapmadığın için oyun bitti.' : "⏳ You didn't move for 2 minutes."
         : game.state.end === 'noshow'
           ? tr ? '👻 Rakip gelmedi, oyun sayılmadı.' : "👻 Opponent didn't show up. The game doesn't count."
         : game.state.end === 'forfeit'

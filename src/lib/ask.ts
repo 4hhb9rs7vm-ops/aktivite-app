@@ -113,14 +113,38 @@ export async function sendAsk(friendId: string): Promise<AskResult> {
 // ---- Cevap: soru almış biri aktivite seçince soranlara "cevap verdi" bildirimi gider ----
 // Sadece son 3 saatte sorulmuş ve cevaplanmamış sorular için çalışır (sunucuda kontrol edilir).
 let lastAnswerCall = 0;
-export async function answerAsks(): Promise<void> {
+export async function answerAsks(force = false): Promise<void> {
   try {
-    if (Date.now() - lastAnswerCall < 60 * 1000) return;
+    if (!force && Date.now() - lastAnswerCall < 60 * 1000) return;
     lastAnswerCall = Date.now();
     if (!(await isFriendsSetup())) return;
     if (!(await ensureSession())) return;
     await supabase.functions.invoke('sor', { body: { action: 'answer' } });
   } catch {}
+  openAsksListeners.forEach((f) => f());
+}
+
+// ---- 1.6.9p: bana gelen, henüz cevaplamadığım "Şu an ne yapıyorsun?" soruları (ana ekran kartı) ----
+export type OpenAsks = { n: number; names: string[] };
+const openAsksListeners = new Set<() => void>();
+export function pokeOpenAsks(): void {
+  openAsksListeners.forEach((f) => f());
+}
+export function onOpenAsksChanged(cb: () => void): () => void {
+  openAsksListeners.add(cb);
+  return () => {
+    openAsksListeners.delete(cb);
+  };
+}
+export async function fetchOpenAsks(): Promise<OpenAsks> {
+  try {
+    if (!(await ensureSession())) return { n: 0, names: [] };
+    const { data } = await supabase.rpc('my_open_asks');
+    const names = Array.isArray(data?.names) ? (data.names as string[]) : [];
+    return { n: Number(data?.n) || 0, names };
+  } catch {
+    return { n: 0, names: [] };
+  }
 }
 
 // ---- Soru alma ayarı ----
@@ -187,8 +211,14 @@ export function tabForNotification(type: string | undefined): AskTab | null {
   if (type === 'nudge') return 'now'; // 1.6.5c: arkadaşın "ne yapıyorsun" diye sordu
   if (type === 'oknok') return 'oknok'; // 1.6.5a: "5/5 aynı düşünen biri arkadaş olmak istiyor"
   if (type === 'ask_answer') return 'friends';
+  if (type === 'similar') return 'friends';
+  if (type === 'zaman') return 'now'; // 1.7.0q: Şu An zamanı (ekran üstte açılır)
+  if (type === 'together') return 'now'; // 1.6.9y: Birlikte oturumu (oda ana ekranda açılır) // 1.6.9w: sana benzeyen biri kabul etti / arkadaş oldunuz
   if (type === 'invite_joined' || type === 'invite_accepted') return 'friends';
   if (type === 'campus_league') return 'me';
+  if (type === 'impression') return 'me';
+  if (type === 'desk') return 'inbox'; // 1.6.9u: destek talebi / yeni öneri (ekip hesabı)
+  if (type === 'idea') return 'me'; // 1.6.9u: önerin eklendi // 1.6.9n: arkadaşın sana izlenim bıraktı
   if (type === 'inbox') return 'inbox';
   if (type === 'club') return 'inbox'; // 1.6.7: kulüp duvarında yazına tepki
   return null;

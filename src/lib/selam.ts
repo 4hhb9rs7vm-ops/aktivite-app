@@ -6,12 +6,31 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ensureSession, supabase } from '@/lib/supabase';
 import { isBeforeResults, istanbulToday, istanbulYesterday } from '@/lib/dailyQuestion';
+import { isWithinFirstDays } from '@/lib/firstRun';
 
 const SENT_KEY = 'selam_sent_v1'; // { 'YYYY-MM-DD': ['coffee', 'work'] }
 const RECEIVED_KEY = 'selam_received_v1'; // { 'YYYY-MM-DD': 214 }  (günlük toplam, rozet ve sayaç için)
 const HISTORY_KEY = 'moment_history_v1'; // index.tsx'teki an geçmişi (sadece telefonda)
 
 export const SELAM_MIN = 5; // bunun altındaki selam sayısı gösterilmez
+
+// 1.6.3t: yeni kullanıcı (kurulumun ilk 3 günü) selam sayısını "1", "2", "3+" olarak görür; 0 ise hiçbir şey.
+// İlk girişte "56 kişi selam verdi" sahte gibi hissettiriyordu. Sayılar (görüldü/yeni, rozet) gerçek kalır, sadece gösterim değişir.
+const NEW_USER_DAYS = 3;
+let capOn = false;
+const capReady: Promise<boolean> = isWithinFirstDays(NEW_USER_DAYS)
+  .then((v) => (capOn = v))
+  .catch(() => false);
+export function selamCapReady(): Promise<boolean> {
+  return capReady;
+}
+export function fmtSelam(n: number, lang: string): string {
+  if (capOn && n >= 3) return '3+';
+  return n.toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-US');
+}
+async function selamMin(): Promise<number> {
+  return (await capReady) ? 1 : SELAM_MIN;
+}
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -107,17 +126,46 @@ async function loadSummary(day: string): Promise<SelamSummary | null> {
       rec[day] = total;
       await AsyncStorage.setItem(RECEIVED_KEY, JSON.stringify(rec)).catch(() => {});
     }
+    // 1.6.4g: yeni seçilen anın o güne kadarki selamları "son girişinden beri yeni" sayılmaz.
+    // Bir an bugün ilk kez görülünce o anki sayısı "görüldü" tabanına eklenir; sonra gelenler yeni sayılır.
+    if (day === istanbulToday()) await (absorbLock = absorbLock.then(() => absorbNew(day, acts, rows)).catch(() => {}));
     return { day, total, byActivity: rows };
   } catch {
     return null;
   }
 }
 
+// Aynı anda birden çok ekran özet çekerse taban iki kez eklenmesin diye sırayla
+let absorbLock: Promise<void> = Promise.resolve();
+async function absorbNew(day: string, acts: string[], rows: { id: string; count: number }[]): Promise<void> {
+  {
+      const known = await readJson<{ day?: string; acts?: Record<string, number> }>(KNOWN_KEY, {});
+      const map: Record<string, number> = known.day === day && known.acts ? { ...known.acts } : {};
+      let absorb = 0;
+      let changed = false;
+      for (const id of acts) {
+        if (map[id] !== undefined) continue;
+        const c = rows.find((r) => r.id === id)?.count ?? 0;
+        map[id] = c;
+        absorb += c;
+        changed = true;
+      }
+      if (changed) await AsyncStorage.setItem(KNOWN_KEY, JSON.stringify({ day, acts: map })).catch(() => {});
+      if (absorb > 0) {
+        const seen = await readJson<{ day?: string; total?: number }>(SEEN_KEY, {});
+        const base = seen.day === day ? Number(seen.total) || 0 : 0;
+        await AsyncStorage.setItem(SEEN_KEY, JSON.stringify({ day, total: base + absorb })).catch(() => {});
+      }
+  }
+}
+const SEEN_KEY = 'selam_seen_v1'; // { day: 'YYYY-MM-DD', total: 12 }
+const KNOWN_KEY = 'selam_known_v1'; // { day, acts: { aktivite: ilk görüldüğündeki sayı } }
+
 // Akşam sonuç ekranındaki toplu şerit: 21:00'den önce bugün için null, 5'in altındaysa null.
 export async function fetchSelamSummary(day: string): Promise<SelamSummary | null> {
   if (day === istanbulToday() && isBeforeResults()) return null;
   const s = await loadSummary(day);
-  return s && s.total >= SELAM_MIN ? s : null;
+  return s && s.total >= (await selamMin()) ? s : null;
 }
 
 // 1.5.9: bugünün selamları, beklemeden (toplam 0 da olabilir)
@@ -139,11 +187,10 @@ export async function fetchLatestSelamSummary(): Promise<SelamSummary | null> {
   if (today && today.total > 0) return today;
   if (!isBeforeResults()) return null;
   const y = await loadSummary(istanbulYesterday());
-  return y && y.total >= SELAM_MIN ? y : null;
+  return y && y.total >= (await selamMin()) ? y : null;
 }
 
 // 1.5.9: "son girişinden beri N yeni selam". Görülen son toplam telefonda tutulur (gün değişince sıfırlanır).
-const SEEN_KEY = 'selam_seen_v1'; // { day: 'YYYY-MM-DD', total: 12 }
 export async function newSelamsSince(total: number): Promise<number> {
   const seen = await readJson<{ day?: string; total?: number }>(SEEN_KEY, {});
   const base = seen.day === istanbulToday() ? Number(seen.total) || 0 : 0;

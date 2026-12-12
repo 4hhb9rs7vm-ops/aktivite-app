@@ -1,9 +1,10 @@
 // 1.6.4: Arkadaşlar arası hazır mesajlar (serbest yazı yok). Kurallar sunucuda; burada yalnızca gösterim.
 import { shared } from '@/lib/shared';
+import { getCatalog } from '@/lib/catalog';
 import { ensureSession, supabase } from '@/lib/supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export type FmsgKind = 'together' | 'check' | 'support' | 'hello' | 'faq' | 'faq_a'; // 1.6.4x: faq = Şu An Ekibi'ne sık sorulan, faq_a = otomatik cevap
+export type FmsgKind = 'together' | 'check' | 'support' | 'hello' | 'faq' | 'faq_a' | 'gift'; // 164f: gift = Hediye et // 1.6.4x: faq = Şu An Ekibi'ne sık sorulan, faq_a = otomatik cevap
 export type FmsgReply = { key: string; tr: string; en: string; tone?: 'pos' | 'neg' | null; next?: string[] }; // 1.6.6f: next: bu cevaptan sonra önerilecek devam mesajları // 1.6.4w: tone: cevabın havası (devam önerisi için)
 export type FmsgDef = {
   key: string;
@@ -43,7 +44,7 @@ export type FmsgThread = {
   pickedToday: boolean; // 1.6.5o: bugün an seçtim mi (yeni sohbet için "önce anını seç")
   msgs: FmsgItem[];
 };
-export type FmsgSendError = 'not_friend' | 'you_closed' | 'closed' | 'not_now' | 'limit' | 'need_moment' | 'network';
+export type FmsgSendError = 'not_friend' | 'you_closed' | 'closed' | 'not_now' | 'limit' | 'need_moment' | 'gift_limit' | 'bad_media' | 'network';
 
 export const FMSG_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '👏', '🔥']; // 1.6.6g: ❤️ 🔥 eklendi
 
@@ -63,7 +64,7 @@ function num(v: unknown): number | null {
 function parseRow(r: any): FmsgDef {
   return {
     key: String(r?.key ?? ''),
-    kind: (['together', 'check', 'support', 'hello', 'faq', 'faq_a'].includes(r?.kind) ? r.kind : 'hello') as FmsgKind,
+    kind: (['together', 'check', 'support', 'hello', 'faq', 'faq_a', 'gift'].includes(r?.kind) ? r.kind : 'hello') as FmsgKind,
     emoji: String(r?.emoji ?? ''),
     tr: String(r?.tr ?? ''),
     en: String(r?.en ?? ''),
@@ -86,6 +87,7 @@ export async function loadFmsgCatalog(): Promise<FmsgDef[]> {
     const rows = await rpc<any[]>('get_friend_msg_catalog');
     catalog = (Array.isArray(rows) ? rows : []).map(parseRow).filter((d) => d.key && d.tr && d.emoji);
     if (libDefs) mergeLib(libDefs);
+    loadMsgParts().catch(() => {}); // 1.6.9x
     return catalog;
   } catch {
     return [];
@@ -137,10 +139,178 @@ export function loadFmsgLib(): Promise<FmsgDef[]> {
 }
 
 export function fmsgDef(key: string): FmsgDef | null {
+  if (key.startsWith('b:') || key.startsWith('m:')) return builtDef(key); // 1.6.9x: cümle kurucu, 1.7.0a: müzik / dizi kartı
   const d = catalog?.find((x) => x.key === key) ?? null;
   if (!d && catalog && key && key !== 'free') refreshCatalogSoon();
   return d;
 }
+
+// ---- 1.6.9x: Cümle kurucu. Mesaj "b:<başlangıç>:<an>:<bitiş>" anahtarıyla gider; her parça sunucudaki listeden.
+// Serbest yazı yok: sunucu parçaları doğrular ve metni kendisi kurar (bildirim metni dahil).
+export type MsgPart = { id: string; slot: 's' | 'e' | 'r' | 'm'; tr: string; en: string; tone: 'pos' | 'neg' | null };
+const PARTS_KEY = 'msg_parts_v1';
+let parts: MsgPart[] | null = null;
+let partsPromise: Promise<MsgPart[]> | null = null;
+function parsePart(r: any): MsgPart | null {
+  const slot = r?.slot;
+  if (slot !== 's' && slot !== 'e' && slot !== 'r' && slot !== 'm') return null;
+  const id = String(r?.id ?? '');
+  const tr = String(r?.tr ?? '');
+  if (!id || !tr) return null;
+  return { id, slot, tr, en: String(r?.en ?? tr), tone: r?.tone === 'pos' || r?.tone === 'neg' ? r.tone : null };
+}
+export function loadMsgParts(): Promise<MsgPart[]> {
+  if (parts) return Promise.resolve(parts);
+  if (partsPromise) return partsPromise;
+  partsPromise = (async () => {
+    try {
+      const raw = await AsyncStorage.getItem(PARTS_KEY);
+      if (raw) {
+        const c = JSON.parse(raw);
+        if (Array.isArray(c)) parts = c.map(parsePart).filter(Boolean) as MsgPart[];
+      }
+    } catch {}
+    const fresh = (async () => {
+      try {
+        const rows = await rpc<any[]>('get_msg_parts');
+        const next = (Array.isArray(rows) ? rows : []).map(parsePart).filter(Boolean) as MsgPart[];
+        if (next.length) {
+          const had = !!parts?.length;
+          parts = next;
+          AsyncStorage.setItem(PARTS_KEY, JSON.stringify(next)).catch(() => {});
+          if (!had) import('@/lib/inbox').then((m) => m.notifyInboxChanged()).catch(() => {});
+        }
+      } catch {
+        partsPromise = null;
+      }
+    })();
+    if (!parts?.length) await fresh;
+    return parts ?? [];
+  })();
+  return partsPromise;
+}
+export function msgParts(slot: 's' | 'e' | 'r' | 'm'): MsgPart[] {
+  return (parts ?? []).filter((x) => x.slot === slot);
+}
+export function buildKey(start: string | null, act: string, end: string | null): string {
+  return `b:${start ?? ''}:${act}:${end ?? ''}`;
+}
+function lowerFirstTr(t: string): string {
+  const c = t.charAt(0);
+  const l = c === 'I' ? 'ı' : c === 'İ' ? 'i' : c.toLocaleLowerCase('tr-TR');
+  return l + t.slice(1);
+}
+const builtCache = new Map<string, FmsgDef>();
+function builtDef(key: string): FmsgDef | null {
+  if (key.startsWith('m:')) return mediaDef(key);
+  const hit = builtCache.get(key);
+  if (hit) return hit;
+  if (!parts) {
+    loadMsgParts().catch(() => {});
+    return null;
+  }
+  const [s, act, e] = key.slice(2).split(':');
+  const a = getCatalog()?.activities.find((x) => x.id === act);
+  if (!a) return null;
+  const sp = s ? parts.find((x) => x.slot === 's' && x.id === s) : null;
+  const ep = e ? parts.find((x) => x.slot === 'e' && x.id === e) : null;
+  if ((s && !sp) || (e && !ep)) return null;
+  let tr = a.tr;
+  let en = a.en;
+  if (sp) {
+    tr = `${sp.tr} ${lowerFirstTr(tr)}`;
+    en = `${sp.en} ${en.charAt(0).toLowerCase()}${en.slice(1)}`;
+  }
+  if (ep) {
+    tr += ep.tr;
+    en += ep.en;
+  }
+  const d: FmsgDef = {
+    key,
+    kind: 'hello',
+    emoji: a.emoji || '✨',
+    tr,
+    en,
+    replies: parts.filter((x) => x.slot === 'r').map((x) => ({ key: x.id, tr: x.tr, en: x.en, tone: x.tone })),
+    fromH: null,
+    toH: null,
+    dows: null,
+    forActs: null,
+    pick: null,
+    tags: '',
+    cat: null,
+  };
+  builtCache.set(key, d);
+  return d;
+}
+
+// ---- 1.7.0a: Sohbette müzik / dizi-film kartı. Anahtar "m:a:<qid>" (sanatçı) ya da "m:t:<qid>" (dizi/film);
+// yalnızca uygulamadaki listeden (arama metni karşıya gitmez). Ad telefonda önbellekte tutulur.
+export type MediaKind = 'artist' | 'tv' | 'film';
+const mediaNames = new Map<string, { name: string; kind: MediaKind }>();
+const mediaWaiting = new Set<string>();
+const defListeners = new Set<() => void>();
+export function onFmsgDefsChanged(cb: () => void): () => void {
+  defListeners.add(cb);
+  return () => {
+    defListeners.delete(cb);
+  };
+}
+export function registerMediaName(key: string, name: string, kind: MediaKind): void {
+  mediaNames.set(key, { name, kind });
+}
+export function mediaInfo(key: string): { name: string; kind: MediaKind } | null {
+  return mediaNames.get(key) ?? null;
+}
+export async function fetchMediaNames(keys: string[]): Promise<void> {
+  const need = [...new Set(keys.filter((k) => k.startsWith('m:') && !mediaNames.has(k)))].slice(0, 50);
+  if (!need.length) return;
+  try {
+    const rows = await rpc<any[]>('get_media_names', { p_keys: need });
+    (Array.isArray(rows) ? rows : []).forEach((r) => {
+      const kind: MediaKind = r?.kind === 'artist' ? 'artist' : r?.kind === 'tv' ? 'tv' : 'film';
+      if (r?.key && r?.name) mediaNames.set(String(r.key), { name: String(r.name), kind });
+    });
+  } catch {}
+}
+const MEDIA_REPLIES_FALLBACK: FmsgReply[] = [
+  { key: 'mr_love', tr: '❤️ Ben de severim', en: '❤️ I love it too', tone: 'pos' },
+  { key: 'mr_same', tr: '🎉 Ben de şu an!', en: '🎉 Me too right now!', tone: 'pos' },
+  { key: 'mr_try', tr: '👀 Bir bakacağım', en: "👀 I'll check it out", tone: 'pos' },
+  { key: 'mr_no', tr: '🙈 Bilmiyorum', en: "🙈 Don't know it", tone: null },
+];
+function mediaDef(key: string): FmsgDef | null {
+  const m = mediaNames.get(key);
+  if (!m) {
+    if (!mediaWaiting.has(key)) {
+      mediaWaiting.add(key);
+      fetchMediaNames([key]).then(() => {
+        mediaWaiting.delete(key);
+        if (mediaNames.has(key)) defListeners.forEach((f) => f());
+      });
+    }
+    return null;
+  }
+  const mr = (parts ?? []).filter((x) => x.slot === 'm');
+  return {
+    key,
+    kind: 'hello',
+    emoji: m.kind === 'artist' ? '🎤' : m.kind === 'tv' ? '📺' : '🎬',
+    tr: m.kind === 'artist' ? `${m.name} dinliyorum` : `${m.name} izliyorum`,
+    en: m.kind === 'artist' ? `Listening to ${m.name}` : `Watching ${m.name}`,
+    replies: mr.length ? mr.map((x) => ({ key: x.id, tr: x.tr, en: x.en, tone: x.tone })) : MEDIA_REPLIES_FALLBACK,
+    fromH: null,
+    toH: null,
+    dows: null,
+    forActs: null,
+    pick: null,
+    tags: '',
+    cat: null,
+  };
+}
+// "Ne dinliyorsun / Ne izliyorsun" sorularına cevap olarak kart seçilebilir
+export const MEDIA_Q_MUSIC = new Set(['c_music', 'o_d_248', 'c2_music1', 'c_dance1', 'c_sing1']);
+export const MEDIA_Q_WATCH = new Set(['c_watch', 'o_d_244', 'b_cin1']);
 
 // 1.6.7: Katalogda olmayan bir mesaj (uygulama açıkken sunucuya yeni eklenen) görünürse katalog bir kez
 // yeniden yüklenir ve listeler tazelenir. Eskiden uygulama yeniden başlatılana kadar mesaj boş görünüyordu.
@@ -175,6 +345,7 @@ function istanbulNow(): { h: number; dow: number } {
 export function fmsgAvailable(list: FmsgDef[], friendActivity: string | null): FmsgDef[] {
   const { h, dow } = istanbulNow();
   return list.filter((d) => {
+    if (d.kind === 'gift') return false; // 164f: hediyeler mesaj seçicide çıkmaz, ayrı hediye ekranından gider
     if (d.dows && !d.dows.includes(dow)) return false;
     if (d.fromH !== null && d.toH !== null) {
       const ok = d.fromH <= d.toH ? h >= d.fromH && h < d.toH : h >= d.fromH || h < d.toH;
@@ -252,6 +423,10 @@ export async function getFriendThread(friendId: string): Promise<FmsgThread | nu
   try {
     const r = await rpc<any>('get_friend_thread', { p_friend: friendId });
     if (!r || r.error) return null;
+    if (Array.isArray(r.msgs))
+      await fetchMediaNames(
+        r.msgs.flatMap((m: any) => [String(m?.key ?? ''), String(m?.key ?? '').startsWith('g_') && typeof m?.body === 'string' ? m.body : '']),
+      ); // 1.7.0a · 164h: hediyeye eklenen sanatçı / film adı (body)
     return {
       name: String(r.name ?? ''),
       activity: typeof r.activity === 'string' ? r.activity : null,
@@ -359,6 +534,7 @@ export type FmsgThreadRow = {
 export async function getFriendThreads(): Promise<FmsgThreadRow[] | null> {
   try {
     const rows = await shared('threads', () => rpc<any[]>('get_friend_threads'));
+    if (Array.isArray(rows)) await fetchMediaNames(rows.map((r) => String(r?.key ?? ''))); // 1.7.0a
     return (Array.isArray(rows) ? rows : [])
       .map((r) => ({
         friend: String(r?.friend ?? ''),
@@ -538,4 +714,38 @@ export function takeReturnChat(): string | null {
   returnChat = null;
   if (!r || Date.now() - r.at > 10 * 60 * 1000) return null; // 10 dk içinde seçtiyse
   return r.id;
+}
+
+// ---- 164f: Hediye et ----
+// Hediyeler katalogda kind='gift', anahtar g_*. Arkadaşın anına uyanlar (sıra = sunucudaki sort; ilki o anın varsayılanı).
+// tags = 'Türkçe ad|English name'. Günde 1 ücretsiz (ekip sınırsız); mesaj hakkından sayılmaz.
+export const isGift = (d: FmsgDef | null | undefined): boolean => d?.kind === 'gift';
+export function giftsFor(list: FmsgDef[], activityId: string | null): FmsgDef[] {
+  if (!activityId) return [];
+  return list.filter((d) => d.kind === 'gift' && !!d.forActs && d.forActs.includes(activityId));
+}
+export function giftName(d: FmsgDef, tr: boolean): string {
+  const [a, b] = (d.tags || '').split('|');
+  return (tr ? a : b || a) || d.emoji;
+}
+export async function getGiftLeft(): Promise<number | null> {
+  try {
+    const r = await rpc<any>('get_gift_state');
+    return typeof r?.left === 'number' ? r.left : null;
+  } catch {
+    return null;
+  }
+}
+
+// 164h: isimli hediyeler. Albüm ve konser bileti sanatçı, film hediyesi film/dizi adı seçilerek gider (body = m:a:… / m:t:…)
+export const GIFT_MEDIA: Record<string, 'music' | 'watch'> = { g_album: 'music', g_concert: 'music', g_film: 'watch' };
+export async function sendGift(friendId: string, key: string, media: string | null): Promise<{ ok: true; left: number } | { ok: false; error: FmsgSendError }> {
+  try {
+    const r = await rpc<any>('send_gift', { p_friend: friendId, p_key: key, p_media: media });
+    if (r?.ok) return { ok: true, left: Number(r.left) || 0 };
+    return { ok: false, error: (r?.error as FmsgSendError) ?? 'network' };
+  } catch {
+    // sunucuda send_gift yoksa (eski kurulum) isimsiz gönder
+    return media ? { ok: false, error: 'network' } : sendFriendMsg(friendId, key);
+  }
 }

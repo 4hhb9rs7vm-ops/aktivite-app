@@ -5,7 +5,7 @@ import { ActivityIndicator, AppState, FlatList, KeyboardAvoidingView, Modal, Pla
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 
-import type { Lang } from '@/lib/i18n';
+import { isAbroad, type Lang } from '@/lib/i18n';
 import { ensureSession, supabase } from '@/lib/supabase';
 import { track } from '@/lib/analytics';
 import { SearchBox, normName } from '@/components/SearchBox';
@@ -30,6 +30,39 @@ export function weatherLabel(symbol: string, night: boolean): { emoji: string; t
   if (s === 'partlycloudy') return { emoji: '⛅', tr: 'parçalı bulutlu', en: 'partly cloudy' };
   if (s === 'fair') return { emoji: night ? '🌙' : '🌤️', tr: 'az bulutlu', en: 'mostly clear' };
   return { emoji: night ? '🌙' : '☀️', tr: 'açık', en: 'clear' };
+}
+
+// 1.6.3v: havaya göre tek cümlelik öneri (günde bir kez, günün ilk açılışında). Bulutlu/ılık havada null.
+export function weatherTip(symbol: string, temp: number, name: string, tr: boolean): string | null {
+  const s = symbol.replace(/_(day|night|polartwilight)$/, '');
+  if (s.includes('thunder')) return tr ? '⚡ Fırtına var, dışarıdaysan dikkatli ol.' : '⚡ Thunderstorms today, take care outside.';
+  if (s.includes('snow') || s.includes('sleet')) return tr ? '🧣 Kar var, sıkı giyin; yollar kaygan olabilir.' : '🧣 Snow today, dress warm; roads may be slippery.';
+  if (s.includes('rain')) return tr ? '☂️ Bugün yağmur var, şemsiyeni unutma.' : `☂️ Rain in ${name} today, don't forget your umbrella.`;
+  if (s === 'fog') return tr ? '🚗 Sis var, yolda dikkatli ol.' : '🚗 Foggy today, take care on the road.';
+  if (temp <= 3) return tr ? '🧥 Hava soğuk, kalın giyin.' : '🧥 It\'s cold, wrap up warm.';
+  if (temp >= 30) return tr ? '💧 Çok sıcak, bol su iç.' : '💧 It\'s hot, drink plenty of water.';
+  if ((s === 'clearsky' || s === 'fair') && temp >= 12 && temp <= 25) return tr ? '🚶 Hava güzel, biraz yürümeye ne dersin?' : '🚶 Lovely weather, how about a short walk?';
+  return null;
+}
+const TIP_DAY_KEY = 'weather_tip_day_v1';
+function todayKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+// Bu oturumda gösterilecek mi: günün ilk açılışında true olur ve oturum boyunca kalır; ertesi açılışlarda false
+let tipSession: boolean | undefined;
+async function tipAllowed(): Promise<boolean> {
+  if (tipSession !== undefined) return tipSession;
+  try {
+    const last = await AsyncStorage.getItem(TIP_DAY_KEY);
+    tipSession = last !== todayKey();
+  } catch {
+    tipSession = false;
+  }
+  return tipSession;
+}
+function markTipShown(): void {
+  AsyncStorage.setItem(TIP_DAY_KEY, todayKey()).catch(() => {});
 }
 
 let citiesCache: City[] | null = null;
@@ -72,12 +105,21 @@ async function loadCities(): Promise<void> {
   } catch {}
 }
 
-export function WeatherLine({ lang, light = true }: { lang: Lang; light?: boolean }) {
+// 1.6.3w: aynı hava iki yerde (üst satır + öneri) çekilmesin diye kısa önbellek
+let wCache: { city: string; w: Weather; at: number } | null = null;
+
+// mode: 'line' = eski tek satır (öneri altında), 'inline' = üst satıra eklenen kısa hava ("· ☁️ İstanbul 10°"), 'tip' = yalnız öneri satırı
+export function WeatherLine({ lang, light = true, mode = 'line' }: { lang: Lang; light?: boolean; mode?: 'line' | 'inline' | 'tip' }) {
   const tr = (lang as string) === 'tr';
   const [city, setCity] = useState<string | null | undefined>(undefined); // undefined: okunuyor, null: seçilmedi
   const [w, setW] = useState<Weather | null>(null);
   const [open, setOpen] = useState(false);
+  const [tipOk, setTipOk] = useState(false);
   const lastAt = useRef(0);
+
+  useEffect(() => {
+    tipAllowed().then(setTipOk).catch(() => {});
+  }, []);
 
   useEffect(() => {
     getWeatherCity()
@@ -91,11 +133,18 @@ export function WeatherLine({ lang, light = true }: { lang: Lang; light?: boolea
 
   async function load(key: string) {
     try {
+      if (wCache && wCache.city === key && Date.now() - wCache.at < REFRESH_MS) {
+        lastAt.current = wCache.at;
+        setW(wCache.w);
+        return;
+      }
       if (!(await ensureSession())) return;
       const { data } = await supabase.rpc('get_weather', { p_city: key });
       const d = data as any;
       lastAt.current = Date.now();
-      setW(d && typeof d.temp === 'number' ? { name: String(d.name), temp: d.temp, symbol: String(d.symbol ?? '') } : null);
+      const nw = d && typeof d.temp === 'number' ? { name: String(d.name), temp: d.temp, symbol: String(d.symbol ?? '') } : null;
+      if (nw) wCache = { city: key, w: nw, at: lastAt.current };
+      setW(nw);
     } catch {}
   }
 
@@ -108,6 +157,12 @@ export function WeatherLine({ lang, light = true }: { lang: Lang; light?: boolea
     return () => sub.remove();
   }, [city]);
 
+  // Öneri ekrana geldiyse bugün için işaretle (aynı oturumda kalır, sonraki açılışlarda çıkmaz)
+  const tipShown = mode !== 'inline' && tipOk && !!w && !!city && city !== 'off' && !!weatherTip(w.symbol, w.temp, w.name, tr);
+  useEffect(() => {
+    if (tipShown) markTipShown();
+  }, [tipShown]);
+
   function choose(key: string) {
     setOpen(false);
     setWeatherCity(key);
@@ -118,6 +173,44 @@ export function WeatherLine({ lang, light = true }: { lang: Lang; light?: boolea
   const strong = light ? '#ffffff' : NAVY;
   const h = new Date().getHours();
   const lbl = w ? weatherLabel(w.symbol, h >= 19 || h < 7) : null;
+  const tip = tipOk && w && city && city !== 'off' ? weatherTip(w.symbol, w.temp, w.name, tr) : null;
+
+  if (mode === 'tip') {
+    return tip ? (
+      <Text style={[styles.tip, { color: strong }]} numberOfLines={2}>
+        {tip}
+      </Text>
+    ) : null;
+  }
+  // 1.6.3z: yurt dışındaki kullanıcıya "Şehrini seç" (Türkiye illeri) gösterilmez
+  if (!city && isAbroad()) return null;
+  if (mode === 'inline') {
+    return (
+      <>
+        <Pressable
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setOpen(true);
+          }}
+          hitSlop={6}
+          style={({ pressed }) => [{ flexShrink: 1 }, pressed && { opacity: 0.7 }]}
+          accessibilityRole="button"
+          accessibilityLabel={tr ? 'Şehrini seç' : 'Pick your city'}
+        >
+          {!city ? (
+            <Text style={styles.inline} numberOfLines={1}>
+              · 📍 <Text style={styles.inlineStrong}>{tr ? 'Şehrini seç' : 'Pick your city'}</Text>
+            </Text>
+          ) : w && lbl ? (
+            <Text style={styles.inline} numberOfLines={1}>
+              · {lbl.emoji} <Text style={styles.inlineStrong}>{w.name} {w.temp}°</Text>
+            </Text>
+          ) : null}
+        </Pressable>
+        <CityPicker visible={open} lang={lang} current={city} onPick={choose} onClose={() => setOpen(false)} onOff={() => choose('off')} />
+      </>
+    );
+  }
 
   return (
     <>
@@ -141,6 +234,11 @@ export function WeatherLine({ lang, light = true }: { lang: Lang; light?: boolea
           </Text>
         ) : null}
       </Pressable>
+      {tip ? (
+        <Text style={[styles.tip, { color: strong }]} numberOfLines={2}>
+          {tip}
+        </Text>
+      ) : null}
       <CityPicker visible={open} lang={lang} current={city} onPick={choose} onClose={() => setOpen(false)} onOff={() => choose('off')} />
     </>
   );
@@ -225,6 +323,9 @@ export function CityPicker({
 const styles = StyleSheet.create({
   row: { marginTop: 8, alignSelf: 'flex-start', maxWidth: '100%' },
   text: { fontFamily: F.regular, fontSize: 14 },
+  tip: { fontFamily: F.medium, fontSize: 13.5, lineHeight: 19, marginTop: 6, opacity: 0.92 },
+  inline: { fontFamily: F.regular, fontSize: 13, color: 'rgba(255,255,255,0.75)' },
+  inlineStrong: { fontFamily: F.bold, color: '#ffffff' },
   backdrop: { flex: 1, backgroundColor: 'rgba(15,20,43,0.45)' },
   sheet: { backgroundColor: '#ffffff', borderTopLeftRadius: 26, borderTopRightRadius: 26, padding: 18, paddingBottom: 30 },
   title: { fontFamily: F.bold, fontSize: 19, color: NAVY },

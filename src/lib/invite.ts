@@ -1,10 +1,11 @@
-// Davet: uzaktaki arkadaşı link ya da 4 haneli kodla (ör. K472) eklemek.
-// Kurallar sunucuda: kod 24 saat geçerli, en fazla 10 kişi, günde en fazla 5 davet,
+// Davet: uzaktaki arkadaşı linkle eklemek (1.6.9v: kullanıcı kod görmez/girmez; kod sadece linkin içinde).
+// Kurallar sunucuda: link 7 gün geçerli, en fazla 10 kişi, günde en fazla 5 davet,
 // saatte 10 yanlış deneme sınırı. Linki/kodu açan kişi "Kabul et" derse ikisi hemen arkadaş olur
 // (davet eden, linki gönderirken razı olmuş sayılır) ve davet edene "arkadaşın oldu" bildirimi gider.
 // Eski sürümden kalan bekleyen istekler için onay ekranı Arkadaşlar sekmesinde durur.
-import { Linking, Share } from 'react-native';
+import { Linking, Platform, Share } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { requireOptionalNativeModule } from 'expo';
 
 import { ensureSession, supabase } from '@/lib/supabase';
 import { track } from '@/lib/analytics';
@@ -115,9 +116,51 @@ export function momentMessage(activity: string, pct: string | null, url: string,
 
 export function inviteMessage(code: string, name: string | undefined, lang: 'tr' | 'en' | string): string {
   const url = inviteUrl(code, name);
+  // 1.6.9v: kod yok; linke dokunan doğrudan arkadaş olur
   return lang === 'tr'
-    ? `Şu An'da arkadaşım ol 👀 Ne yaptığımı gör, "Hadi birlikte ders çalışalım" de 📚\nUygulamayı açınca bu kodu gir: ${code}\n${url}`
-    : `Be my friend on Şu An 👀 See what I'm up to and say "Let's study together" 📚\nOpen the app and enter this code: ${code}\n${url}`;
+    ? `Şu An'da arkadaşım ol 👀 Ne yaptığımı gör, "Hadi birlikte ders çalışalım" de 📚\nLinke dokun, hemen arkadaş olalım:\n${url}`
+    : `Be my friend on Şu An 👀 See what I'm up to and say "Let's study together" 📚\nTap the link and we're friends:\n${url}`;
+}
+
+// ---- 1.6.9v: Uygulama yüklü değilken gelen davet ----
+// Android: davet sayfası mağazaya "c=K472&n=Ahmet" kurulum bilgisiyle gider; ilk açılışta buradan okunur.
+// Yerel modül (expo-application) 1.6.1 mağaza sürümüyle gelir; JS paketine bağlı değiliz, eski sürümde sessizce null döner.
+export async function readReferrerInvite(): Promise<{ code: string; name: string } | null> {
+  try {
+    if (Platform.OS !== 'android') return null;
+    const App: any = requireOptionalNativeModule('ExpoApplication');
+    if (!App || typeof App.getInstallReferrerAsync !== 'function') return null;
+    const raw: string = String((await App.getInstallReferrerAsync()) || '');
+    let s = raw;
+    try {
+      if (s.includes('%')) s = decodeURIComponent(s);
+    } catch {}
+    const m = s.match(/(?:^|[&?])c=([A-Za-z][0-9]{3})(?:&|$)/);
+    if (!m) return null;
+    const nm = s.match(/(?:^|[&?])n=([^&]{1,60})/);
+    let name = '';
+    try {
+      name = nm ? decodeURIComponent(nm[1].replace(/\+/g, ' ')).replace(/[<>]/g, '').trim().slice(0, 24) : '';
+    } catch {
+      name = '';
+    }
+    return { code: m[1].toUpperCase(), name };
+  } catch {
+    return null;
+  }
+}
+
+// iPhone (ve kurulum bilgisi gelmeyen Android): aynı ağdan son 45 dakikada tek bir davet linkine dokunulduysa
+// sunucu onu önerir. Tahmin olduğu için kullanıcı onaylar.
+export async function matchInvite(): Promise<{ code: string; name: string } | null> {
+  try {
+    if (!(await ensureSession())) return null;
+    const { data, error } = await supabase.rpc('invite_match', { p_platform: Platform.OS });
+    if (error || !data || typeof data.code !== 'string' || !isValidCode(data.code)) return null;
+    return { code: data.code, name: typeof data.name === 'string' ? data.name.slice(0, 24) : '' };
+  } catch {
+    return null;
+  }
 }
 
 // ---- Sunucu çağrıları ----
@@ -225,10 +268,31 @@ export async function decideInviteRequest(id: string, accept: boolean): Promise<
   }
 }
 
+// ---- 1.6.3z: Doğru anda davet ----
+// Davet yalnızca kişinin arkadaşını gerçekten aradığı yerlerde çıkar:
+//  'row_empty'   ana ekran "Arkadaşların şu an" boşken
+//  'after_react' bir arkadaşa tepki gönderdikten hemen sonra (günde bir kez)
+//  'dq_empty'    Günün Sorusu sonucunda henüz cevaplayan arkadaş yokken
+export type InviteSrc = 'row_empty' | 'after_react' | 'dq_empty' | 'points'; // 164n: puan sayfası
+
+export function friendInviteMessage(url: string, lang: 'tr' | 'en' | string): string {
+  return lang === 'tr'
+    ? `Ben Şu An'dayım, sen şu an ne yapıyorsun? 👀\nLinke dokun, arkadaş olalım:\n${url}`
+    : `I'm on Şu An. What are you up to right now? 👀\nTap the link and we're friends:\n${url}`;
+}
+
+// Bağlantıyı hazırlar (görünen adı varsa kişisel davet), mesajı kurar, WhatsApp'ı açar.
+export async function inviteViaWhatsApp(src: InviteSrc, lang: 'tr' | 'en' | string, build?: (url: string) => string): Promise<void> {
+  track('invite_cta', { src });
+  const link = await shareLink();
+  const msg = build ? build(link.url) : friendInviteMessage(link.url, lang);
+  await shareInviteWhatsApp(msg, src, link.invite);
+}
+
 // ---- Paylaşma ----
 // WhatsApp yüklüyse doğrudan WhatsApp açılır, değilse telefonun paylaşma ekranı.
-export async function shareInviteWhatsApp(message: string): Promise<void> {
-  track('invite_shared', { via: 'whatsapp' });
+export async function shareInviteWhatsApp(message: string, src?: InviteSrc, personal?: boolean): Promise<void> {
+  track('invite_shared', { via: 'whatsapp', src: src ?? null, invite: personal ?? null });
   try {
     await Linking.openURL(`whatsapp://send?text=${encodeURIComponent(message)}`);
   } catch {

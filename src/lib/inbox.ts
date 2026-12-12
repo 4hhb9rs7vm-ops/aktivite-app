@@ -453,3 +453,27 @@ export async function firstCardShown(): Promise<boolean> {
 export async function markFirstCardShown(): Promise<void> {
   await AsyncStorage.setItem(FIRST_CARD_KEY, '1').catch(() => {});
 }
+
+// 1.6.3u: Ana ekrandaki "Sen yokken" kartında Gör'e basınca Mesajlar › Anlardan açılsın
+// (kart her zaman anlardan gelen tepki/soru gösterir; Sohbetler'de beklenen olunca yanlış bölüm açılıyordu)
+let wantMomentsSeg = false;
+const momentsSegListeners = new Set<() => void>();
+export function requestMomentsSeg(): void {
+  wantMomentsSeg = true;
+  momentsSegListeners.forEach((f) => {
+    try {
+      f();
+    } catch {}
+  });
+}
+export function takeMomentsSeg(): boolean {
+  const v = wantMomentsSeg;
+  wantMomentsSeg = false;
+  return v;
+}
+export function onMomentsSegRequest(cb: () => void): () => void {
+  momentsSegListeners.add(cb);
+  return () => {
+    momentsSegListeners.delete(cb);
+  };
+}

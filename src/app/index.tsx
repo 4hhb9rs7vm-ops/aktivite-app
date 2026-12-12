@@ -96,7 +96,11 @@ import {
   saveLang,
   STRINGS,
   Strings,
+  deviceRegion,
+  isAbroad,
+  COUNTRY_OTHER,
 } from '@/lib/i18n';
+import { syncMyCountry } from '@/lib/share';
 import { buildStory, Story } from '@/lib/shareCard';
 import {
   getMomentForDay,
@@ -125,7 +129,6 @@ import {
 import { ResultExtraCard, SLEEP_UNTIL_KEY } from '@/components/SubCards';
 import * as Clipboard from 'expo-clipboard';
 import { createInvite, getMyInvites, inviteUrl, momentMessage } from '@/lib/invite';
-import { InviteAskHost } from '@/components/InviteAsk';
 import { serverResultPushOn } from '@/lib/flags';
 import { answerSegment, cancelLeagueNotification, markHomeReturn } from '@/lib/campus';
 import { CampusSchoolPicker } from '@/components/CampusLeague';
@@ -148,19 +151,26 @@ import { SelamBanner, SelamCard } from '@/components/SelamCard';
 import { OptionalSlot } from '@/components/OptionalSlot';
 import { ConnectCard } from '@/components/ConnectCard';
 import { HomeInboxCard } from '@/components/HomeInboxCard';
+import { OneSlot } from '@/components/OneSlot';
+import { FriendsNowRow } from '@/components/FriendsNowRow';
 import { PlanHomeCard } from '@/components/PlanHomeCard';
 import { UpdateCard } from '@/components/UpdateCard';
 import { InboxTab } from '@/components/InboxTab';
 import { type Catalog, isSensitiveActivity, loadCachedCatalog, refreshCatalog } from '@/lib/catalog';
+import { syncWidget } from '@/lib/widget';
 import { applySubs } from '@/lib/subs';
 import { checkBadges } from '@/lib/badges';
-import { fetchLatestSelamSummary, onSelamChanged, SelamSummary } from '@/lib/selam';
+import { fetchLatestSelamSummary, fmtSelam, onSelamChanged, SelamSummary } from '@/lib/selam';
 import { answerAsks, onOpenTab, openTabFromNotification, registerPushToken } from '@/lib/ask';
 import { openChatFromNotification, takeReturnChat } from '@/lib/friendMsgs';
 import { acceptNotifAsk, canAskNotifHome, noteNotifHomeDeclined } from '@/lib/notifAsk';
 import { NotifSheet } from '@/components/NotifSheet';
 import { OkNokTab } from '@/components/OkNokTab';
 import { FirstFriendCard } from '@/components/FirstFriendCard';
+import { SimilarPeople } from '@/components/SimilarPeople';
+import { TogetherBanner, TogetherCard, TogetherRoomHost } from '@/components/Together';
+import { ZamanBanner, ZamanHost } from '@/components/Zaman';
+import { kindForActivity } from '@/lib/together';
 import { MomentExtras } from '@/components/MomentExtras';
 import { WeatherLine } from '@/components/WeatherLine';
 import { NotifPickCard } from '@/components/NotifPickCard';
@@ -168,6 +178,8 @@ import { OPEN_TOAST_KEY, RandomFindCard, RandomToast } from '@/components/Random
 import { PassiveCard, usePassiveCard } from '@/components/PassiveCard';
 import { BadgesTab } from '@/components/BadgesTab';
 import { MomentRecent } from '@/components/MomentRecent';
+import { FamiliarFaces } from '@/components/Belonging';
+import { AskIncomingCard } from '@/components/AskIncomingCard';
 import { onPendingPick, withMoment } from '@/lib/pendingPick';
 import { FriendSameCard, OffWorkCard, PromiseDueCard, PromiseSetCard, WeekReadyCard, YesterdayCard } from '@/components/DailyHooks';
 import { InviteJoinStep } from '@/components/InviteJoinStep';
@@ -509,9 +521,9 @@ function actOpenAt(id: string, hour: number): boolean {
 // 20:00–06:00 keyif ve ekran öne çıkıyor, 06:00–10:00 yolda ve dışarıda yükseliyor, diğer saatlerde katalog sırası.
 // Listede olmayan gruplar (sunucudan sonradan eklenen) kendi sıralarıyla sona eklenir.
 const GROUP_ORDER_BY_TIME: { from: number; to: number; order: string[] }[] = [
-  { from: 20, to: 24, order: ['fun', 'home', 'work', 'out'] },
-  { from: 0, to: 6, order: ['fun', 'home', 'work', 'out'] },
-  { from: 6, to: 10, order: ['home', 'out', 'fun', 'work'] },
+  { from: 20, to: 24, order: ['fun', 'hobby', 'home', 'work', 'out'] },
+  { from: 0, to: 6, order: ['fun', 'hobby', 'home', 'work', 'out'] },
+  { from: 6, to: 10, order: ['home', 'out', 'fun', 'hobby', 'work'] }, // 1.7.0r: Hobiler keyfin hemen ardından
 ];
 function groupsForNow(hour: number = new Date().getHours()) {
   const open = ACTIVITY_GROUPS.map((g) => ({ ...g, ids: g.ids.filter((id) => actOpenAt(id, hour)) })).filter((g) => g.ids.length > 0);
@@ -2174,6 +2186,11 @@ const hs = StyleSheet.create({
   seenText: { fontFamily: F.medium, fontSize: FS.sm, color: '#4A4F66', marginTop: 1 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SP.sm, marginTop: SP.md },
   topNowRow: { flexDirection: 'row', alignItems: 'center', gap: SP.xs + 2, marginTop: SP.md },
+  heroTitleSmall: { fontSize: 24, lineHeight: 30, marginTop: SP.xs },
+  changeBtn: { backgroundColor: '#FFE3CF', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 },
+  changeText: { fontFamily: F.bold, fontSize: 12.5, color: LOGO_NAVY },
+  // 164c
+  topCardPlain: { backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#E6E8EF' },
   topNowText: { flexShrink: 1, fontFamily: F.regular, fontSize: FS.sm, color: '#AFC0E8' },
   topNowStrong: { fontFamily: F.bold, color: '#ffffff' },
   notifyRow: { flexDirection: 'row', alignItems: 'center', gap: SP.sm, marginTop: SP.xs },
@@ -2418,8 +2435,8 @@ function ShareTipOverlay({
                 <Text style={ws.tipTitle}>{tr ? 'Şu An\'ı birlikte büyütelim 💜' : 'Let\'s grow Şu An together 💜'}</Text>
                 <Text style={ws.tipText}>
                   {tr
-                    ? `Küçük bir ekibiz ve reklam yerine sana güveniyoruz. Bu anı hikâyende paylaşırsan kartında davet kodun da çıkar, gelen her arkadaş için ikinize 50 puan. Paylaşınca +${pts} puan senin.`
-                    : `We're a small team and we count on you instead of ads. Share this moment on your story; your invite code is on the card and every friend who joins gets you both 50 points. Sharing gives you +${pts} points.`}
+                    ? `Küçük bir ekibiz ve reklam yerine sana güveniyoruz. Bu anı hikâyende paylaşırsan kartında davet kodun da çıkar, gelen her arkadaş için ikinize 30 puan. Paylaşınca +${pts} puan senin.`
+                    : `We're a small team and we count on you instead of ads. Share this moment on your story; your invite code is on the card and every friend who joins gets you both 30 points. Sharing gives you +${pts} points.`}
                 </Text>
                 <Pressable style={ws.tipOk} onPress={onClose} hitSlop={8} accessibilityRole="button">
                   <Text style={ws.tipOkText}>{tr ? 'Şimdi değil' : 'Not now'}</Text>
@@ -2502,6 +2519,8 @@ export default function HomeScreen() {
   const [guess, setGuess] = useState<number | null>(null);
   const [lock, setLock] = useState<MomentLock | null>(null);
   const [lockNotice, setLockNotice] = useState(false);
+  // 164d: an listesi her zaman açık; "Değiştir" listenin başına kaydırır
+  const catalogY = useRef(0);
   // Kilit bitince tek seferlik bildirim istendi mi (bu kilit için)
   const [lockAlertFor, setLockAlertFor] = useState<number | null>(null);
   // Ben → Ayarlar: Günün Anı bildirimi açık mı
@@ -2533,6 +2552,19 @@ export default function HomeScreen() {
   const [othersMin, setOthersMin] = useState<number>(OTHERS_MIN);
   const [pendingShare, setPendingShare] = useState(false);
   const [history, setHistory] = useState<MomentEntry[]>([]);
+  // 1.6.1: Android ana ekran widget'ı: an değişince ve uygulama arka plana geçerken güncellenir
+  useEffect(() => {
+    const t = setTimeout(() => {
+      syncWidget(lang).catch(() => {});
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [lock, lang]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'background') syncWidget(lang, { friends: false }).catch(() => {});
+    });
+    return () => sub.remove();
+  }, [lang]);
   const [sleepUntil, setSleepUntil] = useState<number | null>(null); // 1.6.4t: Uyuyorum uyanış saati (telefonda)
   // 1.5.5: yeni aktivitelerdeki "yeni" etiketi, ilk görüldükten sonra 7 gün
   const [newTag, setNewTag] = useState(false);
@@ -2541,6 +2573,7 @@ export default function HomeScreen() {
   const [inboxCardOn, setInboxCardOn] = useState(false); // 1.6.0b: açılış kartı görünürken selam şeridi gizli
   // 1.6.0c: ana ekran aşağı kaydırılınca saat/pil satırının arkası açık renk olsun (yazılar üst üste binmesin)
   const [homeScrolled, setHomeScrolled] = useState(false);
+  const homeScrollRef = useRef<ScrollView>(null); // 1.6.9p: soru kartındaki "Anımı seç" listeye kaydırır
   const heroH = useRef(0);
   useEffect(() => {
     let alive = true;
@@ -2730,6 +2763,7 @@ export default function HomeScreen() {
 
   // 1.5.8: hangi filtrelerde şu an oran gösterilebiliyor? (yeterli kişi yoksa düğme hiç çıkmaz)
   const [filterEnough, setFilterEnough] = useState<Partial<Record<FilterId, boolean>>>({});
+  const abroadCountry = isAbroad() && !!profile.country && profile.country !== COUNTRY_TR && profile.country !== COUNTRY_OTHER;
   const selectedId = selected?.id ?? null;
   useEffect(() => {
     if (!selectedId || !consent) {
@@ -2737,7 +2771,10 @@ export default function HomeScreen() {
       return;
     }
     let alive = true;
-    const scopes = (['city', 'age', 'gender', 'campus'] as FilterId[]).filter((id) => !!fullProfile[id as keyof Profile]);
+    // 1.6.3z: yurt dışındaki kullanıcı için kendi ülkesinin oranı da denenir (yeterli kişi yoksa Dünya kalır)
+    const scopes = ((abroadCountry ? ['country', 'city', 'age', 'gender', 'campus'] : ['city', 'age', 'gender', 'campus']) as FilterId[]).filter(
+      (id) => !!fullProfile[id as keyof Profile]
+    );
     setFilterEnough({});
     Promise.all(
       scopes.map((id) =>
@@ -2755,6 +2792,15 @@ export default function HomeScreen() {
       alive = false;
     };
   }, [selectedId, profile, campus, consent]);
+
+  // 1.6.3z: yurt dışında, ülkede yeterli kişi varsa sonuç ekranı ülkeyle açılır (her an için bir kez); yoksa Dünya
+  const autoCountryFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedId || !abroadCountry || filterEnough.country !== true) return;
+    if (autoCountryFor.current === selectedId) return;
+    autoCountryFor.current = selectedId;
+    setFilter((cur) => (cur === 'world' ? 'country' : cur));
+  }, [selectedId, abroadCountry, filterEnough]);
 
   // İlk kez bir sonuç görüldüğünde filtrelere dikkat çek (cihaz başına bir kez)
   useEffect(() => {
@@ -2884,14 +2930,16 @@ export default function HomeScreen() {
         setOthersMin(f.othersMin);
       }
     });
+    // 1.6.3z: ülke kodu (telefon ayarından) sunucuya; arkadaşlara yurt dışında yalnızca ülke gösterilir
+    syncMyCountry(deviceRegion()).catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
 
   useEffect(() => {
-    if (filter === 'country' && !countryFilterOn) setFilter('world');
-  }, [filter, countryFilterOn]);
+    if (filter === 'country' && !countryFilterOn && !(abroadCountry && filterEnough.country === true)) setFilter('world');
+  }, [filter, countryFilterOn, abroadCountry, filterEnough]);
 
   // Dünya oranı geldiğinde geçmişe yaz (haftalık özet için)
   useEffect(() => {
@@ -3162,7 +3210,8 @@ export default function HomeScreen() {
     return onOpenTab((target) => {
       if (target === 'friends' && !FRIENDS_TAB_ENABLED) return;
       // Davet linki ya da arkadaş bildirimi: an ekranı açıksa önce ana ekrana dön (an kilidi korunur)
-      if (target === 'friends' || target === 'me' || target === 'inbox' || target === 'polls' || target === 'oknok') goHome();
+      // 1.6.9p: 'now' (Sor, uyanış, dürtme) da ana ekrana döner; açık sonuç ekranında kalınmaz, soru kartı görünür
+      if (target === 'friends' || target === 'me' || target === 'inbox' || target === 'polls' || target === 'oknok' || target === 'now') goHome();
       setTab(target);
     });
   }, []);
@@ -3728,6 +3777,10 @@ export default function HomeScreen() {
   // 1.6.9i: hızlı ilk an A/B (yalnız hiç an seçmemiş yeni kullanıcılar). Q: en çok seçilen 5 an + "Tüm anlar"; C: bugünkü ekran
   const [quickAb, setQuickAb] = useState<'Q' | 'C' | 'X' | null>(null);
   const [showAllActs, setShowAllActs] = useState(false);
+  // 1.6.9m: ilk oturum sade: an seçtikten sonra sadece canlı hareket + tek ana eylem (selam / boş an kartı)
+  const firstSession = history.length <= 1;
+  const WORK_ACTS = ['work', 'remote', 'meeting', 'shift', 'off_work', 'break', 'store', 'jobhunt'];
+  const worker = history.some((e) => WORK_ACTS.includes(e.id));
   useEffect(() => {
     if (!ready || quickAb) return;
     AsyncStorage.getItem('quick_ab_v1')
@@ -3805,7 +3858,7 @@ export default function HomeScreen() {
       (f) =>
         (f.id !== 'city' || profile.country === COUNTRY_TR) &&
         (f.id !== 'campus' || !!campus) &&
-        (f.id !== 'country' || countryFilterOn) &&
+        (f.id !== 'country' || countryFilterOn || (abroadCountry && filterEnough.country === true)) &&
         (f.id === 'world' || f.id === 'country' || f.id === filter || filterEnough[f.id] === true)
     );
     const others = computeOthers(othersRows, selected.id, !!selected.mood, othersMin);
@@ -4166,8 +4219,9 @@ export default function HomeScreen() {
               {/* 1.6.8d: anın küçük yardımcısı oran kartının hemen altında, tek satır (öneri / tarif / izlediğin / dinlediğin) */}
               {/* 1.6.9i: canlı hareket: son 15 dakikada aynı anı seçenler */}
               {!picking && (resultShown || noData) && !ratioError ? <MomentRecent activityId={selected.id} lang={lang} style={{ marginTop: SP.md }} /> : null}
+              {!picking && (resultShown || noData) && !ratioError ? <FamiliarFaces activityId={selected.id} lang={lang} style={{ marginTop: SP.sm }} /> : null}
               {/* 1.6.9k: akşamları yarına söz */}
-              {!picking && (resultShown || noData) && !ratioError ? (
+              {!picking && (resultShown || noData) && !ratioError && !firstSession ? (
                 <PromiseSetCard activityId={selected.id} options={sortedActivities.filter((x) => !x.mood).slice(0, 6).map((x) => x.id)} lang={lang} style={{ marginTop: SP.md }} />
               ) : null}
               {/* 1.6.9j: arkadaşın da şu an aynı andaysa */}
@@ -4176,7 +4230,7 @@ export default function HomeScreen() {
               {!picking && (resultShown || noData) && !ratioError && passiveOn ? (
                 <PassiveCard activityId={selected.id} lang={lang} style={{ marginTop: SP.md }} />
               ) : null}
-              {!picking && (resultShown || noData) && !ratioError && !passiveOn ? (
+              {!picking && (resultShown || noData) && !ratioError && !passiveOn && !firstSession ? (
                 <MomentExtras activityId={selected.id} lang={lang} style={{ marginTop: SP.md }} />
               ) : null}
               {/* 1.6.6k: bildirim izni A/B, B grubu: oran kartının hemen altında küçük izin kartı */}
@@ -4209,8 +4263,16 @@ export default function HomeScreen() {
               {!picking && (resultShown || noData) && !ratioError ? (
                 <FirstFriendCard activityId={selected.id} activityName={activityName(selected.id, lang)} lang={lang} style={{ marginTop: SP.md }} />
               ) : null}
+              {/* 1.6.9y: Birlikte oturumları (ders, kitap, evden çalışma, spor, maç, telefonu bırakalım) */}
+              {!picking && (resultShown || noData) && !ratioError && kindForActivity(selected.id) ? (
+                <TogetherCard key={`tg-${selected.id}`} kind={kindForActivity(selected.id)!} lang={lang} style={{ marginTop: SP.md }} />
+              ) : null}
+              {/* 1.6.9w: sana benzeyenler: günlük anları benzeyen kişiler, karşılıklı kabulle arkadaşlık */}
+              {!picking && (resultShown || noData) && !ratioError && FRIENDS_TAB_ENABLED ? (
+                <SimilarPeople mode="strip" lang={lang} reloadKey={selected.id} style={{ marginTop: SP.md }} />
+              ) : null}
               {/* 1.6.5w: anda rakip bul: sonuç ekranının en altında, tek satır (alt soruların ve an seçiminin önüne geçmesin) */}
-              {!picking && (resultShown || noData) && !ratioError && !passiveOn ? <RandomFindCard compact lang={lang} style={{ marginTop: SP.md }} /> : null}
+              {!picking && (resultShown || noData) && !ratioError && !passiveOn && !firstSession ? <RandomFindCard compact lang={lang} style={{ marginTop: SP.md }} /> : null}
             </FadeScroll>
           )}
 
@@ -4329,11 +4391,11 @@ export default function HomeScreen() {
               hint={
                 me.displayName
                   ? lang === 'tr'
-                    ? 'Davet bağlantın mesajın içinde gider: katılan her arkadaş için ikinize de 50 puan. Hikâyede bağlantı kopyalanır, link etiketine yapıştır.'
-                    : 'Your invite link goes inside the message: 50 points for both of you for every friend who joins. For stories the link is copied; paste it into a link sticker.'
+                    ? 'Davet bağlantın mesajın içinde gider: katılan her arkadaş için ikinize de 30 puan. Hikâyede bağlantı kopyalanır, link etiketine yapıştır.'
+                    : 'Your invite link goes inside the message: 30 points for both of you for every friend who joins. For stories the link is copied; paste it into a link sticker.'
                   : lang === 'tr'
-                    ? 'Bağlantı mesajın içinde gider. Arkadaşlar sekmesinde adını yazarsan katılan her arkadaş için ikinize de 50 puan.'
-                    : 'The link goes inside the message. Add your name in the Friends tab to get 50 points each for every friend who joins.'
+                    ? 'Bağlantı mesajın içinde gider. Arkadaşlar sekmesinde adını yazarsan katılan her arkadaş için ikinize de 30 puan.'
+                    : 'The link goes inside the message. Add your name in the Friends tab to get 30 points each for every friend who joins.'
               }
               bonus={shareBonusOpen}
               code={storyCode}
@@ -4359,7 +4421,7 @@ export default function HomeScreen() {
         {statusTip ? (
           <View style={styles.statusTip} pointerEvents="none">
             <Text style={styles.statusTipTitle}>{lang === 'tr' ? "WhatsApp'ı seç, en üstte \"Durumum\"a dokun" : 'Pick WhatsApp, then tap "My status"'}</Text>
-            <Text style={styles.statusTipText}>{lang === 'tr' ? 'Davet linkin kopyalandı: açıklamaya yapıştır, katılan her arkadaş için ikinize de 50 puan.' : 'Your invite link is copied: paste it as the caption.'}</Text>
+            <Text style={styles.statusTipText}>{lang === 'tr' ? 'Davet linkin kopyalandı: açıklamaya yapıştır, katılan her arkadaş için ikinize de 30 puan.' : 'Your invite link is copied: paste it as the caption.'}</Text>
           </View>
         ) : null}
         <ShareTipOverlay
@@ -4383,10 +4445,23 @@ export default function HomeScreen() {
   }
 
   const showDashboardEntry = activeCount !== null && activeCount >= DASHBOARD_THRESHOLD;
+  // 164c: "106 dk önce" yerine "1 sa 46 dk önce"
+  const agoText = (ms: number) => {
+    const m = Math.max(1, Math.floor(ms / 60000));
+    if (m < 60) return lang === 'tr' ? `${m} dk önce` : `${m} min ago`;
+    const h = Math.floor(m / 60);
+    const r = m % 60;
+    if (lang === 'tr') return r ? `${h} sa ${r} dk önce` : `${h} sa önce`;
+    return r ? `${h} h ${r} min ago` : `${h} h ago`;
+  };
   const mainActivities = sortedActivities.filter((a) => !a.mood);
-  const topThree = mainActivities.slice(0, 3);
+  // 1.6.3w: seçili an önerilerde tekrar çıkmasın (yerine sıradaki gelir)
+  const curActId = lock && lockActive() ? lock.id : null;
+  const topThree = mainActivities.filter((a) => a.id !== curActId).slice(0, 3);
   // 1.6.9i: hızlı ilk an (Q grubu, henüz an seçilmemişken): ilk 5 an öne, gerisi "Tüm anlar" altında
-  const quickMode = quickAb === 'Q' && history.length === 0 && !showAllActs;
+  // 1.6.3b: hızlı ilk an denemesi kapatıldı. Android'de "Tüm anlar"a basınca üst satırdaki kartlar eski (iki sütunluk)
+  // genişlikte kalıp taşıyordu, ilk açılış da iPhone'dakinden farklı görünüyordu. Artık herkes tam ekranı görür.
+  const quickMode = false && quickAb === 'Q' && history.length === 0 && !showAllActs;
   const quickFive = mainActivities.slice(0, 5);
   const moods = sortedActivities.filter((a) => a.mood);
   const showHeroCount = activeCount !== null && activeCount >= HERO_COUNT_THRESHOLD;
@@ -4394,6 +4469,8 @@ export default function HomeScreen() {
   const night = isNight(new Date(now));
   const streak = computeStreak(history);
   const lockVisible = !!lock && lockActive() && !!ACTIVITIES_BY_ID[lock.id];
+  // 164c: "Bu saatte" kartlarında çıkan anlar aşağıdaki gruplarda tekrar etmez
+  const topIds = new Set(topThree.map((a) => a.id));
   // 1.6.4t: Uyuyorum seçtiysen kart uyanış saatine kadar kalır (yeni an seçince biter)
   const lastPick = history.length ? history[history.length - 1] : null;
   const sleepShow =
@@ -4532,6 +4609,7 @@ export default function HomeScreen() {
       <StatusBar style={homeScrolled ? 'dark' : 'light'} />
       <FadeIn style={{ flex: 1 }}>
         <ScrollView
+          ref={homeScrollRef}
           contentContainerStyle={{ paddingBottom: tabBottomSpace }}
           showsVerticalScrollIndicator={false}
           scrollEventThrottle={32}
@@ -4546,7 +4624,7 @@ export default function HomeScreen() {
               heroH.current = e.nativeEvent.layout.height;
             }}
           >
-            <HeroPeople />
+            {/* 1.6.3w: dekoratif insan ikonları kaldırıldı */}
             <View style={styles.heroLiveRow}>
               {showHeroCount ? (
                 <>
@@ -4563,125 +4641,40 @@ export default function HomeScreen() {
                   </Text>
                 </>
               )}
+              {/* 1.6.3w: hava aynı satırda: "Perşembe akşamı · İstanbul 10°" */}
+              <WeatherLine lang={lang} mode="inline" />
               {/* 1.5.2: uygulamayı paylaş — satırın sağ ucunda, başlığın üstüne binmez */}
-              <Pressable
-                onPress={shareApp}
-                hitSlop={10}
-                style={({ pressed }) => [styles.heroShare, pressed && { opacity: 0.7 }]}
-                accessibilityRole="button"
-                accessibilityLabel={lang === 'tr' ? "Şu An'ı paylaş" : 'Share Şu An'}
-              >
-                <Ionicons name="share-outline" size={16} color="#ffffff" />
-              </Pressable>
+              {/* 164c: durum kartında kendi paylaş düğmesi varken üstteki gizlenir (tek paylaş) */}
+              {!(cardVisible && lock) ? (
+                <Pressable
+                  onPress={shareApp}
+                  hitSlop={10}
+                  style={({ pressed }) => [styles.heroShare, pressed && { opacity: 0.7 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={lang === 'tr' ? "Şu An'ı paylaş" : 'Share Şu An'}
+                >
+                  <Ionicons name="share-outline" size={16} color="#ffffff" />
+                </Pressable>
+              ) : null}
               {/* 1.6.4u: Ben sağ üstte */}
               <View style={{ marginLeft: 8, zIndex: 2 }}>
                 <ProfileButton lang={lang} light onPress={() => switchTab('me')} />
               </View>
             </View>
-            {night ? (
-              <Text style={styles.heroTitle}>
-                {lang === 'tr' ? 'Gece kuşları burada. ' : 'Night owls are here. '}
-                <Text style={styles.heroAccent}>{lang === 'tr' ? 'Sen' : 'What are you'}</Text>
-                {lang === 'tr' ? ' ne yapıyorsun?' : ' up to?'}
-              </Text>
-            ) : (
-              <Text style={styles.heroTitle}>
-                {tx.heroBefore}
-                <Text style={styles.heroAccent}>{tx.heroAccent}</Text>
-                {tx.heroAfter}
-              </Text>
-            )}
-            {topNow ? (
-              <View style={hs.topNowRow}>
-                <Ionicons name="globe-outline" size={15} color="#AFC0E8" />
-                <Text style={hs.topNowText} numberOfLines={1}>
-                  {lang === 'tr' ? 'Şu an en çok: ' : 'Most common right now: '}
-                  <Text style={hs.topNowStrong}>
-                    {activityName(topNow.id, lang)} · {formatPct(topNow.pct, lang)}
-                  </Text>
-                </Text>
-              </View>
-            ) : null}
-            {/* 1.6.8a: şehrin havası (şehri kişi seçer, konum izni yok) */}
-            <WeatherLine lang={lang} />
-            <View style={hs.chipRow}>
-              <View style={[styles.momentChip, { marginTop: 0 }]}>
-                <Ionicons name="notifications-outline" size={15} color="#ffffff" />
-                <Text style={styles.momentText}>{momentLabel(getTodayMoment(), lang)}</Text>
-              </View>
-              {streak.count >= 1 ? (
-                <View style={[styles.momentChip, { marginTop: 0 }, !streak.doneToday && hs.streakPending]}>
-                  <Ionicons name="flame" size={15} color={streak.doneToday ? '#FDBA74' : 'rgba(255,255,255,0.6)'} />
-                  <Text style={styles.momentText}>
-                    {streak.count === 1
-                      ? lang === 'tr'
-                        ? 'Seri başladı'
-                        : 'Streak started'
-                      : lang === 'tr'
-                        ? `${streak.count} günlük seri`
-                        : `${streak.count}-day streak`}
-                    {!streak.doneToday ? (lang === 'tr' ? ' · bugün devam et' : ' · keep it today') : ''}
-                  </Text>
-                </View>
-              ) : null}
-              {selamSummary ? (
-                <View style={[styles.momentChip, { marginTop: 0, backgroundColor: '#F4B88A' }]}>
-                  <Text style={[styles.momentText, { color: '#0F2A52' }]}>
-                    👋{' '}
-                    {selamSummary.day === istanbulToday()
-                      ? lang === 'tr'
-                        ? `Bugün ${selamSummary.total.toLocaleString('tr-TR')} selam aldın`
-                        : `${selamSummary.total.toLocaleString('en-US')} hellos today`
-                      : lang === 'tr'
-                        ? `Dün ${selamSummary.total.toLocaleString('tr-TR')} selam aldın`
-                        : `${selamSummary.total.toLocaleString('en-US')} hellos yesterday`}
-                  </Text>
-                </View>
-              ) : null}
-              {/* 1.5.4: Tahmin Oyunu puanı */}
-              <PredictionChip lang={lang} streak={streak} />
-            </View>
+            {/* 1.6.3w: başlık küçük ve tek: "Şu an ne yapıyorsun?" (vurgu yok) */}
+            <Text style={[styles.heroTitle, hs.heroTitleSmall]}>{lang === 'tr' ? 'Şu an ne yapıyorsun?' : 'What are you up to right now?'}</Text>
+            {/* 1.6.3v: "şu an en çok" satırı sade ana ekranda kaldırıldı (sonuç ekranında var) */}
+            {/* 1.6.3w: hava önerisi (günde bir kez, en fazla 2 satır); hava satırı üstte */}
+            <WeatherLine lang={lang} mode="tip" />
+            {/* 1.6.3v: Günün Anı / seri / selam / puan hapları kaldırıldı (profil ve rozetlerde) */}
             <PredictionWeeklyHost lang={lang} />
             <PointsMomentHost lang={lang} streak={streak} />
-            {FRIENDS_TAB_ENABLED ? (
-              <InviteAskHost
-                lang={lang}
-                active={tab === 'now' && !selected && !dashboardOpen}
-                bottomInset={insets.bottom}
-                onInvite={() => setTab('friends')}
-              />
-            ) : null}
+            <TogetherRoomHost lang={lang} />
+            <ZamanHost lang={lang} />
+            {/* 1.6.3z: genel davet penceresi kaldırıldı (240 gösterim, 12 evet); davet artık doğru anlarda çıkar */}
           </View>
 
           <View style={styles.homeBody}>
-            {/* 1.5.9: son girişten beri yeni selam geldiyse tek satırlık şerit */}
-            {/* 1.6.4l: ilk gün bağlantı kartı (arkadaşı yokken, karşılık bulan son konuşmadan arkadaşlık teklifi) */}
-            {/* 1.6.5g: bildirim izni yoksa "sen yokken" kartı; sana "arkadaş olalım" diyen varsa */}
-            {tab === 'now' && !selected && !dashboardOpen ? <MissedCard lang={lang} style={{ marginTop: SP.md }} /> : null}
-            {tab === 'now' && !selected && !dashboardOpen ? <FirstFriendCard activityId={null} lang={lang} style={{ marginTop: SP.md }} /> : null}
-            <ConnectCard lang={lang} active={tab === 'now' && !selected && !dashboardOpen} style={{ marginTop: SP.md }} />
-            {/* 1.6.0: mağazada daha yeni sürüm varsa (sunucudan) */}
-            <UpdateCard lang={lang} catalogVer={catalogVer} style={{ marginTop: SP.md }} />
-            {/* 1.6.0b: Mesaj kutusunda yeni bir şey varsa açılış kartı; görünürken selam şeridi bu karta katılır */}
-            <HomeInboxCard
-              lang={lang}
-              active={tab === 'now' && !selected && !dashboardOpen}
-              onOpen={() => switchTab('inbox')}
-              onVisible={setInboxCardOn}
-              style={{ marginTop: SP.md }}
-            />
-            <SelamBanner lang={lang} active={tab === 'now' && !selected && !dashboardOpen && !inboxCardOn} style={{ marginTop: SP.md }} />
-            {/* 1.6.1: Plan anı (gündüz "Bu akşam ne yapıyorsun?", akşam planın anını tek dokunuşla seç) */}
-            <PlanHomeCard
-              lang={lang}
-              active={tab === 'now' && !selected && !dashboardOpen}
-              currentActivityId={lockVisible ? lock!.id : null}
-              onPick={(id) => {
-                const a = ACTIVITIES_BY_ID[id];
-                if (a) selectActivity(a);
-              }}
-              style={{ marginTop: SP.md }}
-            />
             {cardVisible ? (
               <PressableScale
                 wrapStyle={{ marginTop: SP.lg }}
@@ -4692,7 +4685,11 @@ export default function HomeScreen() {
               >
                 <ActivityIcon activity={ACTIVITIES_BY_ID[cardId]} size={32} iconSize={17} />
                 <View style={{ flex: 1 }}>
-                  <Text style={hs.lockKicker}>{lang === 'tr' ? 'Şu anki anın' : 'Your current moment'}</Text>
+                  {/* 1.6.3w: "Durumun · 47 dk önce" */}
+                  <Text style={hs.lockKicker} numberOfLines={1}>
+                    {lang === 'tr' ? 'Durumun' : 'Your status'}
+                    {lockVisible && lock ? ` · ${agoText(Date.now() - lock.startedAt)}` : ''}
+                  </Text>
                   <Text style={hs.lockTitle} numberOfLines={1}>
                     {activityName(cardId, lang)}
                   </Text>
@@ -4702,20 +4699,26 @@ export default function HomeScreen() {
                     <Ionicons name="sunny-outline" size={13} color={SOFT} />
                     <Text style={hs.lockTimeText}>{lang === 'tr' ? `uyanış ${wakeHHMM}` : `up at ${wakeHHMM}`}</Text>
                   </View>
-                ) : (
-                  <View style={hs.lockTime}>
-                    <Ionicons name="time-outline" size={13} color={SOFT} />
-                    <Text style={hs.lockTimeText}>
-                      {TESTER && lock
-                        ? lang === 'tr'
-                          ? `${Math.max(1, Math.floor((Date.now() - lock.startedAt) / 60000))} dk'dır`
-                          : `${Math.max(1, Math.floor((Date.now() - lock.startedAt) / 60000))} min`
-                        : lang === 'tr'
-                          ? `${lockLeft} dk`
-                          : `${lockLeft} min`}
-                    </Text>
-                  </View>
-                )}
+                ) : null}
+                {/* 1.6.3w: görünür "Değiştir": düzeltme süresindeyse listeye götürür, değilse yeni anın ne zaman açılacağını söyler */}
+                {lockVisible ? (
+                  <Pressable
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={lang === 'tr' ? 'Durumunu değiştir' : 'Change your status'}
+                    style={({ pressed }) => [hs.changeBtn, pressed && { opacity: 0.7 }]}
+                    onPress={() => {
+                      tap(true);
+                      // An seçimiyle aynı kural: ekip hesabında kilit yok, diğerlerinde ilk 2 dk düzeltme hakkı
+                      const canChange = TESTER || inGrace();
+                      track('status_change_tap', { grace: canChange });
+                      if (canChange) homeScrollRef.current?.scrollTo({ y: Math.max(0, heroH.current + catalogY.current - 8), animated: true });
+                      else setLockNotice(true);
+                    }}
+                  >
+                    <Text style={hs.changeText}>{lang === 'tr' ? 'Değiştir' : 'Change'}</Text>
+                  </Pressable>
+                ) : null}
                 {lock ? (
                   <Pressable
                     hitSlop={8}
@@ -4732,25 +4735,6 @@ export default function HomeScreen() {
               </PressableScale>
             ) : null}
 
-            {resultSeen && !lockVisible ? (
-              <View style={hs.seenCard}>
-                <Ionicons name="checkmark-circle" size={26} color="#4F46E5" />
-                <View style={{ flex: 1 }}>
-                  <Text style={hs.seenTitle}>
-                    {resultSeen === 'answer'
-                      ? lang === 'tr'
-                        ? 'Cevabın alındı.'
-                        : 'Answer saved.'
-                      : lang === 'tr'
-                        ? 'Sonucu gördün.'
-                        : "You've seen the result."}
-                  </Text>
-                  <Text style={hs.seenText}>
-                    {lang === 'tr' ? 'Peki şu an ne yapıyorsun? Aşağıdan seç.' : 'So what are you doing right now? Pick below.'}
-                  </Text>
-                </View>
-              </View>
-            ) : null}
 
             <Modal
               visible={lockNotice && lockVisible}
@@ -4798,46 +4782,109 @@ export default function HomeScreen() {
               </Pressable>
             </Modal>
 
-            {showDashboardEntry ? (
-              <Pressable style={styles.dashEntry} onPress={openDashboard}>
-                <View style={styles.dashEntryDot} />
-                <Text style={styles.dashEntryText}>{tx.dashEntry(formatCount(activeCount!, lang))}</Text>
-                <Ionicons name="chevron-forward" size={16} color={LOGO_NAVY} />
-              </Pressable>
-            ) : null}
 
-            {/* 1.6.9k: dün verilen söz zamanı geldiyse */}
-            <PromiseDueCard
-              lang={lang}
-              style={{ marginTop: SP.md }}
-              onKept={(id) => {
-                const a = ACTIVITIES_BY_ID[id];
-                if (a) selectActivity(a);
-              }}
-            />
-            {/* 1.6.9l: Pazar akşamı "Haftan hazır" */}
-            <WeekReadyCard history={history} lang={lang} style={{ marginTop: SP.md }} onOpen={() => switchTab('me')} />
-            {/* 1.6.9k: hafta içi akşam "Mesai bitti mi?" */}
-            {ACTIVITIES_BY_ID['off_work'] ? (
-              <OffWorkCard
-                lang={lang}
-                style={{ marginTop: SP.md }}
-                onPick={() => {
-                  const a = ACTIVITIES_BY_ID['off_work'];
-                  if (a) selectActivity(a);
-                }}
-              />
+            {/* 1.6.3v: ızgaranın üstünde en fazla tek kart (öncelik sırasıyla; ilk dolu olan gösterilir) */}
+            {tab === 'now' && !selected && !dashboardOpen ? (
+              <OneSlot>
+                {/* 1.6.9k: dün verilen söz zamanı geldiyse · 164b: en üstte (zamanı sınırlı; söz verenlerin yarısından azı görüyordu) */}
+                <PromiseDueCard
+                  key="promise"
+                  lang={lang}
+                  style={{ marginTop: SP.md }}
+                  onKept={(id) => {
+                    const a = ACTIVITIES_BY_ID[id];
+                    if (a) selectActivity(a);
+                  }}
+                />
+                {/* 1.6.0b: Mesaj kutusunda yeni bir şey varsa "Sen yokken" kartı (selam satırı bu karta katılır) */}
+                <HomeInboxCard
+                  key="inbox"
+                  lang={lang}
+                  active={tab === 'now' && !selected && !dashboardOpen}
+                  onOpen={() => switchTab('inbox')}
+                  onVisible={setInboxCardOn}
+                  style={{ marginTop: SP.md }}
+                />
+                {/* 1.6.0: mağazada daha yeni sürüm varsa (sunucudan) */}
+                <UpdateCard key="update" lang={lang} catalogVer={catalogVer} style={{ marginTop: SP.md }} />
+                {/* 1.6.9p: arkadaşın "Şu an ne yapıyorsun?" diye sorduysa */}
+                <AskIncomingCard
+                  key="ask"
+                  lang={lang}
+                  activeId={lockVisible ? lock!.id : null}
+                  activeMinAgo={lockVisible ? Math.max(1, Math.round((Date.now() - lock!.startedAt) / 60000)) : null}
+                  onPickRequest={() => homeScrollRef.current?.scrollTo({ y: Math.max(0, heroH.current + 160), animated: true })}
+                  style={{ marginTop: SP.md }}
+                />
+                <ZamanBanner key="zaman" lang={lang} style={{ marginTop: SP.md }} />
+                <TogetherBanner key="together" lang={lang} style={{ marginTop: SP.md }} />
+                <ConnectCard key="connect" lang={lang} active={tab === 'now' && !selected && !dashboardOpen} style={{ marginTop: SP.md }} />
+                <FirstFriendCard key="firstfriend" activityId={null} lang={lang} style={{ marginTop: SP.md }} />
+                <MissedCard key="missed" lang={lang} style={{ marginTop: SP.md }} />
+                <SelamBanner key="selam" lang={lang} active={tab === 'now' && !selected && !dashboardOpen && !inboxCardOn} style={{ marginTop: SP.md }} />
+                {/* 1.6.9k: hafta içi akşam "Mesai bitti mi?" · 1.6.3u: bugün "Mesaiden çıktım" seçildiyse sorma */}
+                {ACTIVITIES_BY_ID['off_work'] && worker && !history.some((e) => e.id === 'off_work' && dayKey(e.at) === dayKey(Date.now())) ? (
+                  <OffWorkCard
+                    key="offwork"
+                    lang={lang}
+                    style={{ marginTop: SP.md }}
+                    onPick={() => {
+                      const a = ACTIVITIES_BY_ID['off_work'];
+                      if (a) selectActivity(a);
+                    }}
+                  />
+                ) : null}
+                {/* 1.6.9l: Pazar akşamı "Haftan hazır" */}
+                <WeekReadyCard key="week" history={history} lang={lang} style={{ marginTop: SP.md }} onOpen={() => switchTab('me')} />
+                {/* 1.6.9j: dünden bağ (bugün henüz an seçilmediyse) */}
+                {!lockVisible ? (
+                  <YesterdayCard
+                    key="yesterday"
+                    history={history}
+                    lang={lang}
+                    style={{ marginTop: SP.md }}
+                    onPick={(id) => {
+                      const a = ACTIVITIES_BY_ID[id];
+                      if (a) selectActivity(a);
+                    }}
+                  />
+                ) : null}
+                {resultSeen && !lockVisible ? (
+                  <View key="seen" style={hs.seenCard}>
+                    <Ionicons name="checkmark-circle" size={26} color="#4F46E5" />
+                    <View style={{ flex: 1 }}>
+                      <Text style={hs.seenTitle}>
+                        {resultSeen === 'answer'
+                          ? lang === 'tr'
+                            ? 'Cevabın alındı.'
+                            : 'Answer saved.'
+                          : lang === 'tr'
+                            ? 'Sonucu gördün.'
+                            : "You've seen the result."}
+                      </Text>
+                      <Text style={hs.seenText}>
+                        {lang === 'tr' ? 'Peki şu an ne yapıyorsun? Aşağıdan seç.' : 'So what are you doing right now? Pick below.'}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+                {showDashboardEntry ? (
+                  <Pressable key="dash" style={styles.dashEntry} onPress={openDashboard}>
+                    <View style={styles.dashEntryDot} />
+                    <Text style={styles.dashEntryText}>{tx.dashEntry(formatCount(activeCount!, lang))}</Text>
+                    <Ionicons name="chevron-forward" size={16} color={LOGO_NAVY} />
+                  </Pressable>
+                ) : null}
+              </OneSlot>
             ) : null}
-            {/* 1.6.9j: dünden bağ (bugün henüz an seçilmediyse) */}
-            {!lockVisible ? (
-              <YesterdayCard
-                history={history}
+            {/* 1.6.3w: arkadaşların şu an ne yaptığı + tek dokunuşluk hazır tepki */}
+            {FRIENDS_TAB_ENABLED && tab === 'now' && !selected && !dashboardOpen ? (
+              <FriendsNowRow
                 lang={lang}
-                style={{ marginTop: SP.md }}
-                onPick={(id) => {
-                  const a = ACTIVITIES_BY_ID[id];
-                  if (a) selectActivity(a);
-                }}
+                myActivityId={lockVisible ? lock!.id : null}
+                onFindFriends={() => switchTab('friends')}
+                onOpenFriends={() => switchTab('friends')}
+                style={{ marginTop: SP.lg }}
               />
             ) : null}
             {quickMode ? (
@@ -4850,7 +4897,7 @@ export default function HomeScreen() {
                   {quickFive.map((a, i) => {
                     const wide = i === quickFive.length - 1 && i % 2 === 0;
                     return (
-                      <StaggerIn key={a.id} delay={i * 30} style={wide ? styles.cardWrapWide : styles.cardWrap}>
+                      <StaggerIn key={'q-' + a.id} delay={i * 30} style={wide ? styles.cardWrapWide : styles.cardWrap}>
                         <PressableScale
                           wrapStyle={styles.cardPress}
                           style={styles.card}
@@ -4881,22 +4928,30 @@ export default function HomeScreen() {
               </>
             ) : (
             <>
-            <View style={[styles.sectionHead, lockVisible && { marginTop: SP.md }]}>
+            <View
+              style={[styles.sectionHead, lockVisible && { marginTop: SP.md }]}
+              onLayout={(e) => {
+                catalogY.current = e.nativeEvent.layout.y;
+              }}
+            >
               <Text style={styles.sectionHeadTitle}>{tx.sectionTop}</Text>
               <Text style={styles.sectionHeadSub}>{tx.sectionTopSub}</Text>
             </View>
             <View style={styles.topRow3}>
               {topThree.map((a, i) => (
-                <StaggerIn key={a.id} delay={i * 30} style={styles.topCardWrap}>
+                <StaggerIn key={'top-' + a.id} delay={i * 30} style={styles.topCardWrap}>
                   <PressableScale
                     wrapStyle={styles.cardPress}
-                    style={[styles.topCard, { backgroundColor: a.bg }]}
+                    style={[styles.topCard, hs.topCardPlain]}
                     onPress={() => selectActivity(a)}
                   >
-                    <ActivityIcon activity={a} size={32} iconSize={18} bg="#ffffff" />
+                    <ActivityIcon activity={a} size={32} iconSize={18} />
+                    {/* 164l: tek kelimelik uzun adlar ("Hazırlanıyorum") harf harf bölünmesin: tek satır, sığmazsa yazı küçülür */}
                     <Text
                       style={[styles.topCardName, isLongWord(activityName(a.id, lang)) && styles.topCardNameSmall]}
-                      numberOfLines={2}
+                      numberOfLines={activityName(a.id, lang).includes(' ') ? 2 : 1}
+                      adjustsFontSizeToFit={!activityName(a.id, lang).includes(' ')}
+                      minimumFontScale={0.7}
                     >
                       {activityName(a.id, lang)}
                     </Text>
@@ -4905,7 +4960,10 @@ export default function HomeScreen() {
               ))}
             </View>
 
-            {groupsForNow().map((g, gi) => (
+            {groupsForNow().map((g0, gi) => {
+              const g = { ...g0, ids: g0.ids.filter((id) => !!ACTIVITIES_BY_ID[id] && !topIds.has(id)) };
+              if (!g.ids.length) return null;
+              return (
               <View key={g.id}>
                 <Text style={styles.groupTitle}>{(lang === 'tr' ? g.tr : g.en).toLocaleUpperCase(lang === 'tr' ? 'tr-TR' : 'en-US')}</Text>
                 <View style={styles.grid}>
@@ -4932,7 +4990,8 @@ export default function HomeScreen() {
                   })}
                 </View>
               </View>
-            ))}
+              );
+            })}
 
             <Text style={[styles.groupTitle, { marginBottom: SP.sm + 2 }]}>{tx.sectionMood.toLocaleUpperCase(lang === 'tr' ? 'tr-TR' : 'en-US')}</Text>
             <View style={styles.moodRow}>
@@ -5064,15 +5123,15 @@ const styles = StyleSheet.create({
   },
   sectionHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginTop: SP.lg, marginBottom: SP.sm + 2 },
   sectionHeadTitle: { fontFamily: F.bold, fontSize: FS.md, color: '#2A2A33' },
-  sectionHeadSub: { fontFamily: F.medium, fontSize: FS.xs, color: FAINT },
+  sectionHeadSub: { fontFamily: F.medium, fontSize: FS.xs, color: FAINT, flexShrink: 1, textAlign: 'right', marginLeft: SP.sm }, // 1.6.3b: uzun alt yazı Android'de ekrandan taşmasın
   groupTitle: { fontFamily: F.bold, fontSize: 11.5, letterSpacing: 0.8, color: '#2F3447', marginTop: SP.lg, marginBottom: SP.sm, marginLeft: 2 },
   cardWrapWide: { width: '100%' },
   newTag: { position: 'absolute', top: -6, right: 8, backgroundColor: '#F4B88A', borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1.5 },
   newTagText: { fontFamily: F.bold, fontSize: 9, color: LOGO_NAVY },
-  topRow3: { flexDirection: 'row', gap: SP.sm },
+  topRow3: { flexDirection: 'row', gap: SP.sm, width: '100%' },
   quickAll: { alignSelf: 'center', marginTop: SP.lg, paddingVertical: 10, paddingHorizontal: 18, borderRadius: 999, borderWidth: 1.5, borderColor: '#D6DAE6', backgroundColor: '#ffffff' },
   quickAllText: { fontFamily: F.bold, fontSize: 14, color: '#2F3447' },
-  topCardWrap: { flex: 1 },
+  topCardWrap: { flex: 1, minWidth: 0 },
   topCard: {
     height: 96, // 1.5.6: üç kart eşit boyda; ikon üstte sabit, ad altında (tek ya da iki satır)
     borderRadius: SP.lg,

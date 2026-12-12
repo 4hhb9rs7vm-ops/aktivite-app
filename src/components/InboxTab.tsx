@@ -14,7 +14,7 @@ import * as Haptics from 'expo-haptics';
 import { activityName as _activityName, type Lang } from '@/lib/i18n';
 import { dayLabel, istanbulToday, istanbulYesterday } from '@/lib/dailyQuestion';
 import { BADGE_BY_ID, badgeName, checkBadges, getEarnedBadges, onBadgesChanged, type BadgeId } from '@/lib/badges';
-import { fetchSelamLive, hasSentSelam, receivedSelamTotal, sendSelam } from '@/lib/selam';
+import { fetchSelamLive, fmtSelam, hasSentSelam, receivedSelamTotal, sendSelam } from '@/lib/selam';
 import { track } from '@/lib/analytics';
 import { findReaction, repliesNow, type CatOption, type CatReaction } from '@/lib/catalog';
 import { replyReaction } from '@/lib/reactions';
@@ -43,6 +43,8 @@ import {
   type InboxPlan,
   type InboxItem,
   type Totals,
+  onMomentsSegRequest,
+  takeMomentsSeg,
 } from '@/lib/inbox';
 import { Avatar } from '@/components/QrSheet';
 import { BadgesTab } from '@/components/BadgesTab';
@@ -58,6 +60,8 @@ import { getFriendThreads, loadFmsgCatalog, onOpenChat, threadLine, threadNew, t
 import { planByKey } from '@/lib/plan';
 import { ClubsTab } from '@/components/ClubsTab';
 import { onClubsSegRequest, takeClubsSeg } from '@/lib/clubs';
+import { TeamDesk } from '@/components/Ideas';
+import { getTeamDesk, onDeskSegRequest, takeDeskSeg } from '@/lib/ideas';
 import { askNameIfNeeded } from '@/lib/nameAsk';
 import { SearchBox, SEARCH_MIN, nameMatches } from '@/components/SearchBox';
 
@@ -364,7 +368,10 @@ export function InboxTab({
   const incomingIds = new Set(incoming.map((x) => x.event));
   const [days, setDays] = useState<InboxDay2[] | null>(null);
   // 1.6.4u: Mesajlar iki bölüm: Sohbetler (arkadaşlar) / Anlardan (aynı anı yaşayanlar)
-  const [seg, setSeg] = useState<'chats' | 'moments' | 'clubs' | null>(null);
+  const [seg, setSeg] = useState<'chats' | 'moments' | 'clubs' | 'desk' | null>(null);
+  // 1.6.9u: Şu An Ekibi hesabına özel "Destek" bölümü (destek talepleri + öneriler). Sunucu başkasına boş döner.
+  const [isTeam, setIsTeam] = useState(false);
+  const [deskOpen, setDeskOpen] = useState(0);
   const [friendList, setFriendList] = useState<Friend[]>([]);
   const [chatFriend, setChatFriend] = useState<Friend | null>(null);
   const [gameTurns, setGameTurns] = useState<GameTurn[]>([]); // 1.6.5l
@@ -1335,6 +1342,24 @@ export function InboxTab({
     const t = setTimeout(() => setSeg((cur) => cur ?? autoRef.current), 3500);
     return () => clearTimeout(t);
   }, [seg]);
+  useEffect(() => {
+    getTeamDesk().then((d) => {
+      if (!d) return;
+      setIsTeam(true);
+      setDeskOpen(d.open);
+      if (takeDeskSeg()) setSeg('desk');
+    });
+    return onDeskSegRequest(() => {
+      if (takeDeskSeg()) setSeg('desk');
+    });
+  }, []);
+  // 1.6.3u: ana ekrandaki "Sen yokken" kartından gelindiyse Anlardan açılır
+  useEffect(() => {
+    if (takeMomentsSeg()) setSeg('moments');
+    return onMomentsSegRequest(() => {
+      if (takeMomentsSeg()) setSeg('moments');
+    });
+  }, []);
   // 1.6.7: kulüp bildiriminden gelindiyse Kulüpler açılır
   useEffect(() => {
     if (takeClubsSeg()) setSeg('clubs');
@@ -1342,7 +1367,7 @@ export function InboxTab({
       if (takeClubsSeg()) setSeg('clubs');
     });
   }, []);
-  const segNow: 'chats' | 'moments' | 'clubs' | null = seg;
+  const segNow: 'chats' | 'moments' | 'clubs' | 'desk' | null = seg === 'desk' && !isTeam ? 'chats' : seg;
   // 1.6.5o: Anlardan bölümü görüldüyse işaretle (Sohbetler'deyken anlar "görüldü" sayılmasın)
   useEffect(() => {
     if (segNow !== 'moments' || !daysLoaded) return;
@@ -1363,9 +1388,9 @@ export function InboxTab({
           {onOpenMe ? <ProfileButton lang={lang} onPress={onOpenMe} /> : null}
         </View>
         <View style={styles.seg}>
-          {(['chats', 'moments', 'clubs'] as const).map((k) => {
+          {((isTeam ? ['chats', 'moments', 'clubs', 'desk'] : ['chats', 'moments', 'clubs']) as ('chats' | 'moments' | 'clubs' | 'desk')[]).map((k) => {
             const on = segNow === k;
-            const n = k === 'chats' ? chatsCount : k === 'moments' ? momentsCount : 0;
+            const n = k === 'chats' ? chatsCount : k === 'moments' ? momentsCount : k === 'desk' ? deskOpen : 0;
             return (
               <Pressable
                 key={k}
@@ -1377,7 +1402,7 @@ export function InboxTab({
                 accessibilityRole="tab"
                 accessibilityState={{ selected: on }}
               >
-                <Text style={[styles.segText, on && styles.segTextOn]} numberOfLines={1}>{k === 'chats' ? tx.segChats : k === 'moments' ? tx.segMoments : tx.segClubs}</Text>
+                <Text style={[styles.segText, on && styles.segTextOn]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>{k === 'chats' ? tx.segChats : k === 'moments' ? tx.segMoments : k === 'desk' ? 'Destek' : tx.segClubs}</Text>
                 {n > 0 ? (
                   <View style={styles.segCnt}>
                     <Text style={styles.segCntText}>{n > 9 ? '9+' : String(n)}</Text>
@@ -1395,6 +1420,8 @@ export function InboxTab({
 
         {segNow === null ? (
           <ActivityIndicator color={NAVY} style={{ marginTop: 40 }} />
+        ) : segNow === 'desk' ? (
+          <TeamDesk onCount={setDeskOpen} />
         ) : segNow === 'clubs' ? (
           <ClubsTab lang={lang} onGoNow={onOpenNow} />
         ) : segNow === 'chats' ? (
@@ -1657,7 +1684,9 @@ export function InboxTab({
                       style={({ pressed }) => [styles.box, pressed && b.onPress ? { opacity: 0.8 } : null]}
                       accessibilityRole={b.onPress ? 'button' : undefined}
                     >
-                      <Text style={styles.boxN}>{b.n.toLocaleString((lang as string) === 'tr' ? 'tr-TR' : 'en-US')}</Text>
+                      <Text style={styles.boxN}>
+                        {b.label.startsWith('👋') ? fmtSelam(b.n, lang as string) : b.n.toLocaleString((lang as string) === 'tr' ? 'tr-TR' : 'en-US')}
+                      </Text>
                       <Text style={styles.boxL} numberOfLines={1}>
                         {b.label}
                       </Text>
@@ -1732,12 +1761,13 @@ const styles = StyleSheet.create({
   incNote: { fontFamily: F.medium, fontSize: 11.5, color: '#9AA0B4', marginTop: 8, lineHeight: 16 },
   headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   seg: { flexDirection: 'row', backgroundColor: '#E8EAF2', borderRadius: 12, padding: 3, marginTop: 12, marginBottom: 6 },
-  segBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9, borderRadius: 10 },
+  // 164e: rozet köşede (yazıyı sıkıştırmaz); ekip hesabında 4 bölüm de sığar
+  segBtn: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 4, borderRadius: 10 },
   segOn: { backgroundColor: '#ffffff', shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
-  segText: { fontFamily: F.bold, fontSize: 13.5, color: '#7A7F94' },
+  segText: { flexShrink: 1, fontFamily: F.bold, fontSize: 13.5, color: '#7A7F94' },
   segTextOn: { color: NAVY },
-  segCnt: { minWidth: 20, height: 20, borderRadius: 10, backgroundColor: '#E5484D', paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
-  segCntText: { fontFamily: F.bold, fontSize: 11, color: '#ffffff' },
+  segCnt: { position: 'absolute', top: -5, right: -2, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: '#E5484D', paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#E8EAF2' },
+  segCntText: { fontFamily: F.bold, fontSize: 10, color: '#ffffff' },
   cvEmpty: { fontFamily: F.medium, fontSize: 13.5, color: '#7A7F94', textAlign: 'center', marginVertical: 12 },
   cvRow: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#ffffff', borderRadius: 16, padding: 12, marginBottom: 8 },
   // 1.6.5o

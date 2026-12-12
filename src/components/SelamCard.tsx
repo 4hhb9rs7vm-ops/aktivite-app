@@ -9,6 +9,7 @@ import type { Lang } from '@/lib/i18n';
 import {
   fetchSelamCount,
   fetchSelamLive,
+  fmtSelam,
   hasSentSelam,
   markSelamsSeen,
   newSelamsSince,
@@ -177,7 +178,7 @@ export function SelamCard({ activityId, fg, bg, lang }: Props) {
   const sent = state === 'sent';
   const hasGot = sent && typeof got === 'number' && got > 0;
   const hasTeam = sent && !hasGot && team;
-  const gotText = hasGot ? (got as number).toLocaleString((lang as string) === 'tr' ? 'tr-TR' : 'en-US') : '';
+  const gotText = hasGot ? fmtSelam(got as number, lang as string) : '';
 
   return (
     <View>
@@ -304,7 +305,7 @@ export function SelamBanner({ lang, active, style }: { lang: Lang; active: boole
   }
 
   if (!active || !info || info.fresh < 1) return null;
-  const n = info.fresh.toLocaleString((lang as string) === 'tr' ? 'tr-TR' : 'en-US');
+  const n = fmtSelam(info.fresh, lang as string);
   return (
     <View style={[styles.banner, style]}>
       <Text style={styles.bannerHand}>👋</Text>

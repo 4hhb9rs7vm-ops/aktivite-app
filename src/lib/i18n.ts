@@ -14,6 +14,21 @@ export function deviceLang(): Lang {
   }
 }
 
+// 1.6.3z: telefonun bölge kodu (ülke). Konum izni istenmez; telefon ayarından gelir.
+export function deviceRegion(): string {
+  try {
+    const r = Localization.getLocales()[0]?.regionCode ?? '';
+    return /^[A-Z]{2}$/.test(r) ? r : '';
+  } catch {
+    return '';
+  }
+}
+// Yurt dışındaki kullanıcı: bölgesi belli ve Türkiye değil
+export function isAbroad(): boolean {
+  const r = deviceRegion();
+  return !!r && r !== 'TR';
+}
+
 export async function loadLang(): Promise<Lang> {
   try {
     const v = await AsyncStorage.getItem(LANG_KEY);
@@ -144,6 +159,24 @@ export function countryOptions(lang: Lang): { value: string; label: string }[] {
     ...rest,
     { value: COUNTRY_OTHER, label: countryLabel(COUNTRY_OTHER, lang) },
   ];
+}
+
+// 1.6.3z: ülke kodundan bayrak ve ad (listede yoksa telefonun kendi ülke adları, o da yoksa kod)
+export function flagOf(code: string): string {
+  if (!/^[A-Z]{2}$/.test(code)) return '';
+  return String.fromCodePoint(...code.split('').map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65));
+}
+export function countryNameByCode(code: string, lang: Lang): string {
+  const c = COUNTRY_LIST.find((x) => x.code === code);
+  if (c) return lang === 'tr' ? c.value : c.en;
+  try {
+    const DN = (Intl as any).DisplayNames;
+    if (DN) {
+      const n = new DN([lang === 'tr' ? 'tr' : 'en'], { type: 'region' }).of(code);
+      if (typeof n === 'string' && n) return n;
+    }
+  } catch {}
+  return code;
 }
 
 export function countryFromRegion(region: string): string {

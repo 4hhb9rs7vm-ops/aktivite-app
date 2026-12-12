@@ -6,7 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 
 import { getNotifications, scheduleDailyMoments } from '@/lib/notifications';
 import { startAnalytics, track } from '@/lib/analytics';
-import { openTabFromNotification, registerPushToken, tabForNotification } from '@/lib/ask';
+import { openTabFromNotification, pokeOpenAsks, registerPushToken, tabForNotification } from '@/lib/ask';
 import { openChatFromNotification } from '@/lib/friendMsgs';
 import { DailyQuestionGate } from '@/components/DailyQuestionGate';
 import { initFirstRun } from '@/lib/firstRun';
@@ -18,6 +18,13 @@ import { NameAskHost } from '@/components/NameAskSheet';
 import { inviteFromData, openRandomGames, showGameInvite } from '@/lib/games';
 import { GameInviteHost } from '@/components/GameInviteSheet';
 import { SelamAskHost, pokeSelamAsk } from '@/components/SelamAskHost';
+import { SurveyHost } from '@/components/SurveyHost';
+import { IdeaSheetHost } from '@/components/Ideas';
+import { CaptchaHost } from '@/components/CaptchaHost';
+import { requestDeskSeg } from '@/lib/ideas';
+import { requestSimilarSeg } from '@/lib/similar';
+import { openTogetherRoom } from '@/lib/together';
+import { openZaman } from '@/lib/zaman';
 import { openStore } from '@/lib/store';
 import { bootUpdate, startResumeUpdates } from '@/lib/bootUpdate';
 import { requestClubsSeg } from '@/lib/clubs';
@@ -70,6 +77,7 @@ export default function RootLayout() {
       }
       const type = (res?.notification?.request?.content?.data as { type?: string } | undefined)?.type ?? 'unknown';
       track('notif_open', { type });
+      if (type === 'ask') setTimeout(pokeOpenAsks, 800); // 1.6.9p: ana ekrandaki soru kartını tazele
       // 1.6.0: "Yeni sürüm" bildirimi mağaza sayfasını açar
       if (type === 'update') {
         openStore();
@@ -93,6 +101,14 @@ export default function RootLayout() {
       }
       const isChat = type === 'inbox' && typeof friend === 'string' && !!friend;
       if (type === 'club') requestClubsSeg(); // 1.6.7
+      if (type === 'similar') requestSimilarSeg(); // 1.6.9w: Arkadaşlar > Sana benzeyenler
+      if (type === 'together') {
+        // 1.6.9y: "Birlikte" oturumu birazdan başlıyor: odayı aç
+        const sid = Number((res?.notification?.request?.content?.data as { id?: number | string } | undefined)?.id);
+        if (sid > 0) setTimeout(() => openTogetherRoom(sid), 700);
+      }
+      if (type === 'zaman') setTimeout(() => openZaman('push'), 500); // 1.7.0q: Şu An zamanı ekranı doğrudan açılır
+      if (type === 'desk') requestDeskSeg(); // 1.6.9u: ekip hesabı: Mesajlar > Destek
       const target = isChat ? 'inbox' : tabForNotification(type);
       const suggest = (res?.notification?.request?.content?.data as { suggest?: string } | undefined)?.suggest;
       if (isChat) openChatFromNotification(friend as string, typeof suggest === 'string' ? suggest : null);
@@ -107,7 +123,8 @@ export default function RootLayout() {
       const inv = inviteFromData(n?.request?.content?.data, 'live');
       if (inv && AppState.currentState === 'active') showGameInvite(inv);
       // 1.6.9i: yeni gelenin selamı geldi: kartı hemen göster
-      if (n?.request?.content?.data?.type === 'selam_ask') pokeSelamAsk();
+      if (n?.request?.content?.data?.type === 'selam_ask' || n?.request?.content?.data?.type === 'selam_back') pokeSelamAsk(); // 164m: selam_back
+      if (n?.request?.content?.data?.type === 'ask') pokeOpenAsks(); // 1.6.9p
     });
     // Uygulama kapalıyken bildirime dokunulduysa (soğuk açılış): son 10 dakikadaki bildirimi uygula
     Notifications?.getLastNotificationResponseAsync()
@@ -146,9 +163,18 @@ export default function RootLayout() {
     };
   }, []);
 
-  if (!ready) return null; // açılış ekranı açık kalır
+  // açılış ekranı açık kalır. 1.6.3b: bot doğrulaması (CaptchaHost) açılışta da çalışsın diye ağacın hep aynı
+  // yerinde durur; açılış bitince yeniden kurulup yarım kalan doğrulamayı bozmasın.
+  if (!ready)
+    return (
+      <>
+        <CaptchaHost />
+      </>
+    );
 
   return (
+    <>
+    <CaptchaHost />
     <ThemeProvider value={DefaultTheme}>
       <StatusBar style="dark" />
       <Stack screenOptions={{ headerShown: false }} />
@@ -168,6 +194,10 @@ export default function RootLayout() {
       <GameInviteHost />
       {/* 1.6.9i: yeni gelenin ilk selamına karşılık kartı */}
       <SelamAskHost />
+      {/* 164n: serbest sohbet anketi (7+ gün üye, en az 1 arkadaş) */}
+      <SurveyHost />
+      <IdeaSheetHost />
     </ThemeProvider>
+    </>
   );
 }

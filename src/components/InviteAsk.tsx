@@ -1,6 +1,6 @@
 // 1.5.7: Davet sorusu. İkinci gün (ya da güncellemeden sonraki ilk) açılışta, ana ekranda bir kez sorulur.
 // "Davet et" Arkadaşlar sekmesine götürür: ad yazılır, davet bağlantısı paylaşılır.
-// Bağlantıdan katılan her arkadaş için iki tarafa 50 puan (sunucu yazar).
+// Bağlantıdan katılan her arkadaş için iki tarafa INVITE_POINTS puan (sunucu yazar).
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -87,8 +87,8 @@ export function InviteAskHost({
           <Text style={styles.title}>{T ? 'Arkadaşların şu an ne yapıyor?' : 'What are your friends up to?'}</Text>
           <Text style={styles.body}>
             {T
-              ? 'Davet bağlantını gönder. Katılan her arkadaşın için ikiniz de 50 puan kazanırsınız, birbirinizin anını da görürsünüz.'
-              : 'Send your invite link. For every friend who joins, you both get 50 points and can see each other’s moments.'}
+              ? 'Davet bağlantını gönder. Katılan her arkadaşın için ikiniz de 30 puan kazanırsınız, birbirinizin anını da görürsünüz.'
+              : 'Send your invite link. For every friend who joins, you both get 30 points and can see each other’s moments.'}
           </Text>
           <Pressable
             style={({ pressed }) => [styles.primary, pressed && { opacity: 0.88 }]}

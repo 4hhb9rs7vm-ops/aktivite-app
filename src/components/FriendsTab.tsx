@@ -7,6 +7,9 @@
 import { ComponentType, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ProfileButton } from '@/components/ProfileButton';
 import { NudgeCard } from '@/components/NudgeCard';
+import { SimilarPeople } from '@/components/SimilarPeople';
+import { FriendCard } from '@/components/FriendCard';
+import { getSimilar, onSimilarChange, onSimilarSegRequest, takeSimilarSeg } from '@/lib/similar';
 import {
   ActivityIndicator,
   Alert,
@@ -204,11 +207,11 @@ const T = {
     friendsHead: 'ARKADAŞLARIN',
     haveCode: 'Davet kodum var',
     inviteReady: 'Davetin hazır 🎉',
-    inviteReadySub: 'Linki sadece eklemek istediğin kişiye gönder; kabul eden doğrudan arkadaşın olur.\n24 saat geçerli · en fazla 10 kişi',
+    inviteReadySub: 'Linki sadece eklemek istediğin kişiye gönder; linke dokunan doğrudan arkadaşın olur.\n7 gün geçerli · en fazla 10 kişi',
     inviteCodeLabel: 'DAVET KODU',
     sendWhatsApp: "WhatsApp'ta gönder",
     sendOther: 'Başka yolla paylaş',
-    inviteNote: 'Linki açıp kabul eden arkadaşın olur, ikiniz de 50 puan kazanırsınız.\nİstemediğin biri eklenirse listeden kaldırabilirsin.',
+    inviteNote: 'Linki açıp kabul eden arkadaşın olur, ikiniz de 30 puan kazanırsınız.\nİstemediğin biri eklenirse listeden kaldırabilirsin.',
     inviteErr: {
       no_profile: 'Önce görünen adını seç.',
       limit_me: 'Arkadaş sınırına ulaştın (50).',
@@ -360,11 +363,11 @@ const T = {
     friendsHead: 'YOUR FRIENDS',
     haveCode: 'I have an invite code',
     inviteReady: 'Your invite is ready 🎉',
-    inviteReadySub: 'Send the link only to the person you want to add; whoever accepts becomes your friend.\nValid for 24 hours · up to 10 people',
+    inviteReadySub: 'Send the link only to the person you want to add; whoever taps it becomes your friend.\nValid for 7 days · up to 10 people',
     inviteCodeLabel: 'INVITE CODE',
     sendWhatsApp: 'Send on WhatsApp',
     sendOther: 'Share another way',
-    inviteNote: "Whoever opens the link and accepts becomes your friend, and you both get 50 points.\nYou can remove anyone you don't want.",
+    inviteNote: "Whoever opens the link and accepts becomes your friend, and you both get 30 points.\nYou can remove anyone you don't want.",
     inviteErr: {
       no_profile: 'Choose your display name first.',
       limit_me: "You've reached the friend limit (50).",
@@ -486,6 +489,28 @@ export function FriendsTab({
   const [laterInv, setLaterInv] = useState<LaterInvite | null>(null);
   const [laterBusy, setLaterBusy] = useState(false);
   const [cancelingId, setCancelingId] = useState<string | null>(null);
+  const [cardFor, setCardFor] = useState<Friend | null>(null); // 1.6.9z: Arkadaş kartı (avatara dokununca)
+  // 1.6.9w: Arkadaşların | Sana benzeyenler
+  const [seg, setSeg] = useState<'friends' | 'similar'>(() => (takeSimilarSeg() ? 'similar' : 'friends'));
+  const [simCount, setSimCount] = useState<number | null>(null);
+  useEffect(() => {
+    let on = true;
+    const refresh = () =>
+      getSimilar().then((d) => {
+        if (on) setSimCount(d.state === 'ok' || d.state === 'profile' ? d.count : null);
+      });
+    refresh();
+    const off1 = onSimilarChange(refresh);
+    const off2 = onSimilarSegRequest(() => {
+      takeSimilarSeg();
+      setSeg('similar');
+    });
+    return () => {
+      on = false;
+      off1();
+      off2();
+    };
+  }, []);
   const pendingCodeRef = useRef<string | null>(null);
   const invitesRef = useRef<Invite[]>([]);
   invitesRef.current = invites;
@@ -987,6 +1012,33 @@ export function FriendsTab({
           </View>
         </View>
         <Text style={styles.lead}>{t.lead}</Text>
+        <View style={styles.segRow}>
+          {(['friends', 'similar'] as const).map((k) => (
+            <Pressable
+              key={k}
+              onPress={() => {
+                if (seg === k) return;
+                Haptics.selectionAsync().catch(() => {});
+                setSeg(k);
+              }}
+              style={[styles.segBtn, seg === k && styles.segOn]}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: seg === k }}
+            >
+              <Text style={[styles.segText, seg === k && styles.segTextOn]} numberOfLines={1}>
+                {k === 'friends'
+                  ? (lang as string) === 'tr'
+                    ? 'Arkadaşların'
+                    : 'Your friends'
+                  : ((lang as string) === 'tr' ? 'Sana benzeyenler' : 'People like you') + (simCount ? ` · ${simCount}` : '')}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        {seg === 'similar' ? (
+          <SimilarPeople mode="list" lang={lang} onGoNow={onGoNow} style={{ marginTop: 4 }} />
+        ) : (
+        <>
         {/* 1.6.5c: Arkadaşlarına toplu sor */}
         {friends && friends.length ? (
           <NudgeCard lang={lang} tick={friends} activityName={(id) => activityInfo(id)?.name ?? null} onGoNow={onGoNow} />
@@ -1347,7 +1399,17 @@ export function FriendsTab({
                 }}
                 accessibilityRole="button"
               >
-                <Avatar name={f.name} uid={f.id} />
+                <Pressable
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setCardFor(f);
+                  }}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel={(lang as string) === 'tr' ? `${f.name} kartı` : `${f.name} card`}
+                >
+                  <Avatar name={f.name} uid={f.id} />
+                </Pressable>
                 <View style={{ flex: 1, gap: 3 }}>
                   <View style={styles.nameRow}>
                     <Text style={styles.name} numberOfLines={1}>
@@ -1495,12 +1557,34 @@ export function FriendsTab({
             />
           </View>
         ) : null}
-
-        <Pressable onPress={openCode} hitSlop={10} style={{ alignSelf: 'center', paddingVertical: 6 }} accessibilityRole="button">
-          <Text style={styles.link}>{t.haveCode}</Text>
-        </Pressable>
+        </>
+        )}
       </ScrollView>
       <View style={[styles.statusShade, { height: topInset }]} pointerEvents="none" />
+      {cardFor ? (
+        <FriendCard
+          friend={cardFor}
+          lang={lang}
+          activityInfo={activityInfo}
+          onClose={() => setCardFor(null)}
+          onMessage={() => {
+            const x = cardFor;
+            setCardFor(null);
+            setChatFor(x);
+          }}
+          onPlay={() => {
+            const x = cardFor;
+            setCardFor(null);
+            setChatGames(true);
+            setChatFor(x);
+          }}
+          onAsk={() => {
+            const x = cardFor;
+            setCardFor(null);
+            if (x) ask(x);
+          }}
+        />
+      ) : null}
 
       {/* Davet hazır: paylaş */}
       <Sheet visible={!!inviteSheet} onClose={() => setInviteSheet(null)} bottomInset={bottomInset}>
@@ -1508,10 +1592,6 @@ export function FriendsTab({
           <>
             <Text style={[styles.reportTitle, { textAlign: 'center' }]}>{t.inviteReady}</Text>
             <Text style={[styles.cardSub, { textAlign: 'center' }]}>{t.inviteReadySub}</Text>
-            <View style={styles.codeBox}>
-              <Text style={styles.codeLabel}>{t.inviteCodeLabel}</Text>
-              <Text style={styles.codeBig}>{inviteSheet.code}</Text>
-            </View>
             <Pressable
               style={[styles.primaryBtn, styles.waBtn]}
               onPress={() => shareInviteWhatsApp(inviteMessage(inviteSheet.code, me.displayName ?? undefined, lang))}
@@ -1980,6 +2060,11 @@ const styles = StyleSheet.create({
     color: ACCENT,
   },
   lead: { fontFamily: F.regular, fontSize: 13, lineHeight: 18, color: SOFT },
+  segRow: { flexDirection: 'row', backgroundColor: '#E8EAF1', borderRadius: 12, padding: 3, marginTop: 12, marginBottom: 4 },
+  segBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 8, borderRadius: 10 },
+  segOn: { backgroundColor: '#FFFFFF' },
+  segText: { fontFamily: F.bold, fontSize: 13, color: SOFT },
+  segTextOn: { color: '#0F2A52' },
   countText: { fontFamily: F.medium, fontSize: 13, color: MUTED },
   loadError: { fontFamily: F.medium, fontSize: 13, color: DANGER },
 

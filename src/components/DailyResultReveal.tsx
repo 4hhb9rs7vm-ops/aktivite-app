@@ -42,16 +42,17 @@ import {
 import { StoryShareCard, STORY_H, STORY_W } from '@/components/StoryShareCard';
 import { track } from '@/lib/analytics';
 import { DqFriends } from '@/components/DqFriends';
+import { DqTypeResult } from '@/components/Belonging';
 import { noteResultSeen } from '@/lib/overlay';
 import { activityName } from '@/lib/i18n';
 import { getTier, TierId } from '@/lib/badges';
-import { fetchSelamSummary, SelamSummary } from '@/lib/selam';
+import { fetchSelamSummary, fmtSelam, SelamSummary } from '@/lib/selam';
 import { acceptNotifAsk, canAskNotif, ctxDeclinedRecently, noteNotifAsk, noteNotifDeclined } from '@/lib/notifAsk';
 import { getNotifAb, type NotifAb } from '@/lib/notifAb';
 import { hasNotificationPermission, scheduleResultNotification } from '@/lib/notifications';
 import { registerPushToken } from '@/lib/ask';
 import { getNotifyMode, setNotifyMode } from '@/lib/inbox';
-import { questionMessage, shareLink } from '@/lib/invite';
+import { inviteViaWhatsApp, questionMessage, shareLink } from '@/lib/invite';
 import {
   fetchPredictionWeeks,
   getMyPrediction,
@@ -375,6 +376,15 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
     onClose(uri, message);
   }
 
+  // 1.6.3z: arkadaşların henüz cevaplamadıysa "Arkadaşın ne derdi?" → WhatsApp'ta soruyu sor (davet bağlantısıyla)
+  async function askFriendWhatsApp() {
+    try {
+      await inviteViaWhatsApp('dq_empty', lang as string, (url) =>
+        questionMessage({ question: qText, answer: myLabel, club, pct: early ? null : myPct, live, url, lang }),
+      );
+    } catch {}
+  }
+
   // 1.5.9 "Arkadaşına gönder": soruyu soran yazılı mesaj, bağlantı içinde
   async function shareToFriend() {
     if (sharing) return;
@@ -495,12 +505,12 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
               <View style={styles.selamBanner}>
                 <Text style={styles.selamKicker}>{question.day_date === istanbulToday() ? tx.selamKicker : tx.selamKickerY}</Text>
                 <Text style={styles.selamTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
-                  {tx.selamTitle(selam.total.toLocaleString((lang as string) === 'tr' ? 'tr-TR' : 'en-US'))}
+                  {tx.selamTitle(fmtSelam(selam.total, lang as string))}
                 </Text>
                 <Text style={styles.selamBy} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
                   {selam.byActivity
                     .slice(0, 3)
-                    .map((r) => `${activityName(r.id, lang)} ${r.count.toLocaleString((lang as string) === 'tr' ? 'tr-TR' : 'en-US')}`)
+                    .map((r) => `${activityName(r.id, lang)} ${fmtSelam(r.count, lang as string)}`)
                     .join(' · ')}
                 </Text>
               </View>
@@ -726,7 +736,9 @@ export function DailyResultReveal({ data, lang, onClose, autoReveal = false, kic
                 {/* 1.6.6f: arkadaşların cevabı (sadece ben cevapladıysam; kimse cevaplamadıysa hiç görünmez) */}
                 {!watcher ? (
                   <Animated.View style={{ opacity: verdictAnim }}>
-                    <DqFriends question={question} myKey={myKey} lang={lang} />
+                    <DqFriends question={question} myKey={myKey} lang={lang} onAsk={askFriendWhatsApp} />
+                    {/* 1.6.9n: kendi ritim grubunun en çok verdiği cevap */}
+                    <DqTypeResult question={question} lang={lang} />
                   </Animated.View>
                 ) : null}
 

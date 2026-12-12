@@ -33,7 +33,7 @@ export const SHIRTC = ['#0E8C86', '#F0602F', '#5B5BE6', '#EC4899', '#7C3AED', '#
 export const BGC = ['#FFE3CF', '#DCEBFF', '#E2F7EE', '#F3E3FF', '#FFF4C2', '#FDE2E4', '#E0F2FE', '#ECFCCB', '#F5F5F4', '#FFEDD5', '#CFFAFE', '#EDE9FE'];
 export const FACES = ['oval', 'round', 'long', 'square', 'heart'];
 const FACE: Record<string, [number, number]> = { oval: [27, 32], round: [31, 31], long: [25, 36], square: [29, 31], heart: [29, 33] };
-export const HAIRS = ['short', 'buzz', 'side', 'quiff', 'spiky', 'mohawk', 'undercut', 'curly', 'afro', 'wavy', 'bob', 'long', 'ponytail', 'pigtails', 'bun', 'topknot', 'braids', 'mullet', 'fringe', 'shag', 'bald', 'hijab'];
+export const HAIRS = ['short', 'buzz', 'side', 'quiff', 'spiky', 'mohawk', 'undercut', 'curly', 'afro', 'wavy', 'bob', 'long', 'ponytail', 'pigtails', 'bun', 'topknot', 'braids', 'mullet', 'fringe', 'shag', 'longcurly', 'sidelong', 'halfup', 'longfringe', 'waist', 'bald', 'hijab'];
 export const EYES = ['dot', 'happy', 'big', 'wink', 'sleepy', 'star', 'heart', 'lash', 'narrow', 'surprised'];
 export const BROWS = ['flat', 'arch', 'thick', 'angry', 'worried', 'none'];
 export const NOSES = ['none', 'dot', 'round', 'line', 'big'];
@@ -111,6 +111,7 @@ export function sameish(a: AvatarCfg, b: AvatarCfg): boolean {
 }
 
 // ---- SVG çizimi ----
+// 1.7.0r: 5 yeni uzun saç (uzun kıvırcık, yandan uzun, yarım topuz, kâküllü uzun, omuzdan dökülen)
 function star(cx: number, cy: number, r: number, fill: string) {
   const pts = [...Array(10)].map((_, i) => {
     const a = (Math.PI / 5) * i - Math.PI / 2;
@@ -138,6 +139,11 @@ function hairBack(t: string, h: string): string {
     case 'shag': return `<path d="M26 54 Q24 18 60 18 Q96 18 94 54 L96 84 L88 78 L84 88 L84 50 Q60 34 36 50 L36 88 L32 78 L24 84Z" fill="${h}"/>`;
     case 'hijab': return `<path d="M20 64 Q18 16 60 16 Q102 16 100 64 L104 120 L16 120Z" fill="${h}"/>`;
     case 'afro': return `<circle cx="60" cy="46" r="40" fill="${h}"/>`;
+    case 'longcurly': return `<g fill="${h}"><path d="M26 56 Q26 20 60 20 Q94 20 94 56 L94 96 L84 96 L84 50 Q72 38 60 38 Q46 38 36 50 L36 96 L26 96Z"/>${[56, 66, 76, 86, 96].map((y, i) => `<circle cx="${i % 2 ? 24 : 27}" cy="${y}" r="8"/><circle cx="${i % 2 ? 96 : 93}" cy="${y}" r="8"/>`).join('')}<circle cx="31" cy="103" r="7"/><circle cx="89" cy="103" r="7"/></g>`;
+    case 'sidelong': return `<path d="M26 56 Q26 20 60 20 Q94 20 94 56 L95 90 Q88 96 84 90 L84 50 Q72 38 60 38 Q46 38 36 50 L37 104 Q30 112 21 104Z" fill="${h}"/>`;
+    case 'halfup': return `<g fill="${h}"><ellipse cx="60" cy="17" rx="12" ry="8"/><path d="M26 56 Q26 20 60 20 Q94 20 94 56 L96 98 Q86 102 84 94 L84 50 Q72 38 60 38 Q46 38 36 50 L36 94 Q32 102 24 98Z"/></g>`;
+    case 'longfringe': return `<path d="M26 56 Q26 20 60 20 Q94 20 94 56 L96 98 Q86 102 84 94 L84 50 Q72 38 60 38 Q46 38 36 50 L36 94 Q32 102 24 98Z" fill="${h}"/>`;
+    case 'waist': return `<path d="M26 56 Q26 20 60 20 Q94 20 94 56 L99 120 L84 120 L84 50 Q72 38 60 38 Q46 38 36 50 L36 120 L21 120Z" fill="${h}"/>`;
     default: return '';
   }
 }
@@ -154,7 +160,12 @@ function hairFront(t: string, h: string): string {
     case 'afro': return `<path d="M30 54 Q30 34 60 34 Q90 34 90 54 Q86 40 60 40 Q34 40 30 54Z" fill="${h}"/>`;
     case 'wavy': return `<path d="M30 52 Q30 22 60 22 Q90 22 90 52 Q80 34 70 42 Q62 32 52 42 Q42 34 30 52Z" fill="${h}"/>`;
     case 'bob': return `<path d="M30 50 L90 50 Q90 24 60 24 Q30 24 30 50Z" fill="${h}"/>`;
+    case 'longcurly': return `<g fill="${h}">${[32, 42, 52, 62, 72, 82, 90].map((x, i) => `<circle cx="${x}" cy="${i % 2 ? 31 : 36}" r="9"/>`).join('')}</g>`;
+    case 'sidelong': return `<path d="M29 60 Q25 22 62 22 Q94 24 90 52 Q78 32 58 40 Q42 46 34 64Z" fill="${h}"/>`;
+    case 'longfringe': return `<path d="M29 58 Q28 22 60 22 Q92 22 91 58 L88 58 L87 49 Q60 46 33 49 L32 58Z" fill="${h}"/>`;
+    case 'waist': return `<path d="M30 54 Q30 24 57 24 L60 31 L63 24 Q90 24 90 54 Q86 38 66 36 L60 33 L54 36 Q34 38 30 54Z" fill="${h}"/><path d="M25 70 Q30 76 35 72 L40 120 L26 120Z M95 70 Q90 76 85 72 L80 120 L94 120Z" fill="${h}"/>`;
     case 'long':
+    case 'halfup':
     case 'bun':
     case 'ponytail':
     case 'braids':

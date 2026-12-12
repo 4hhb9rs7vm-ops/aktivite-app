@@ -20,6 +20,7 @@ import {
   inboxSeenStamp,
   momentLabel,
   onInboxChanged,
+  requestMomentsSeg,
   tagLabels,
   type InboxTop,
 } from '@/lib/inbox';
@@ -179,6 +180,7 @@ export function HomeInboxCard({ lang, active, onOpen, onVisible, style }: Props)
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (selam) await markSelamsSeen(selam.total);
     if (first) await markFirstCardShown();
+    requestMomentsSeg(); // 1.6.3u: kart anlardan gelen tepkiyi gösteriyor → Anlardan bölümü açılsın
     onOpen();
   }
 

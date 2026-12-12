@@ -9,7 +9,7 @@ import type { Lang } from '@/lib/i18n';
 import { ensureSession, supabase } from '@/lib/supabase';
 import { track } from '@/lib/analytics';
 import { SearchBox } from '@/components/SearchBox';
-import { dropFriendsMedia, getMediaShare, setMediaShare } from '@/lib/media';
+import { dropFriendsMedia, getMediaShare, searchArtistsLive, setMediaShare } from '@/lib/media';
 
 const F = { medium: 'DMSans_500Medium', bold: 'DMSans_700Bold' };
 const NAVY = '#0F2A52';
@@ -67,8 +67,8 @@ export function ListenCard({ lang, style }: { lang: Lang; style?: StyleProp<View
       return;
     }
     timer.current = setTimeout(async () => {
-      const d = await rpc('search_artists', { p_q: v });
-      setRes(Array.isArray(d) ? d : []);
+      const d = await searchArtistsLive(v); // 1.7.0b: liste + Deezer
+      setRes(d);
     }, 300);
     return () => {
       if (timer.current) clearTimeout(timer.current);

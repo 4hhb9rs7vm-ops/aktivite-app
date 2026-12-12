@@ -44,6 +44,14 @@ export async function isNewUser(): Promise<boolean> {
   return (await initFirstRun()) !== OLD;
 }
 
+// 1.6.3t: kurulumun ilk n günü içinde mi (kurulum günü 1. gün). Eski kullanıcılar için false.
+export async function isWithinFirstDays(n: number): Promise<boolean> {
+  const d = await initFirstRun();
+  if (d === OLD) return false;
+  const diff = Math.round((Date.parse(istanbulToday()) - Date.parse(d)) / 86400000);
+  return diff >= 0 && diff < n;
+}
+
 // "Ben → Sıfırla" sonrası yeniden yeni kullanıcı gibi davranılsın
 export async function resetFirstRun(): Promise<void> {
   cached = null;

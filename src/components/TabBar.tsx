@@ -15,6 +15,7 @@ export type TabId = 'now' | 'friends' | 'polls' | 'badges' | 'inbox' | 'me' | 'o
 export const TAB_BAR_HEIGHT = 64;
 
 const IDLE_LABEL = '#6B6F7B';
+const IDLE_ICON = '#8A8F9C';
 
 const LABELS: Record<TabId, { tr: string; en: string }> = {
   now: { tr: 'Şu An', en: 'Now' },
@@ -74,7 +75,8 @@ function TabItem({
       hitSlop={6}
     >
       <Animated.View style={[styles.pill, on && { backgroundColor: s.bg }, { transform: [{ scale }] }]}>
-        <Ionicons name={on ? s.on : s.off} size={23} color={s.color} />
+        {/* 1.6.3w: yalnız seçili sekme renkli; diğerleri nötr gri (beş renk aynı anda öne çıkmasın) */}
+        <Ionicons name={on ? s.on : s.off} size={23} color={on ? s.color : IDLE_ICON} />
         {count > 0 ? (
           <View style={styles.badge}>
             <Text style={styles.badgeText}>{count > 9 ? '9+' : String(count)}</Text>

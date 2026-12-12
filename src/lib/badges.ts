@@ -64,7 +64,13 @@ export type BadgeId =
   | 'welcome_1'
   | 'pioneer_nov'
   | 'explorer_5'
-  | 'sharp_eye';
+  | 'sharp_eye'
+  | 'benzer_ruh'
+  | 'mesaj_ustasi'
+  | 'birlikte_guclu'
+  | 'zaman_3'
+  | 'zaman_7'
+  | 'zaman_14';
 
 export type TierId = 'tier_7' | 'tier_14' | 'tier_21' | 'tier_30';
 
@@ -198,6 +204,49 @@ export const BADGES: BadgeDef[] = [
     name: { tr: 'Keskin Göz', en: 'Sharp Eye' },
     how: { tr: 'Haftanın en iyi %10 tahmincisi ol', en: "Be in the week's top 10% of guessers" },
     done: { tr: 'Bu hafta tahmincilerin en iyi %10’undaydın.', en: "You were in this week's top 10% of guessers." },
+  },
+  {
+    id: 'benzer_ruh',
+    emoji: '🧩',
+    name: { tr: 'Benzer Ruh', en: 'Kindred Spirit' },
+    how: { tr: "3 kişiyle 'Sana benzeyenler'den arkadaş ol", en: "Make 3 friends from 'People like you'" },
+    done: { tr: 'Sana benzeyen 3 kişiyle arkadaş oldun.', en: 'You became friends with 3 people like you.' },
+  },
+  {
+    id: 'mesaj_ustasi',
+    emoji: '✍️',
+    name: { tr: 'Mesaj Ustası', en: 'Message Maker' },
+    how: { tr: 'Önerdiğin 3 mesaj herkese eklensin', en: 'Get 3 of your suggested messages added' },
+    done: { tr: 'Önerdiğin 3 mesaj artık herkeste.', en: '3 of your suggested messages are now for everyone.' },
+  },
+  {
+    id: 'birlikte_guclu',
+    emoji: '🤜',
+    name: { tr: 'Birlikte Güçlü', en: 'Stronger Together' },
+    how: { tr: '5 "Birlikte" oturumunu tamamla', en: 'Complete 5 "Together" sessions' },
+    done: { tr: '5 Birlikte oturumunu sonuna kadar tamamladın.', en: 'You completed 5 Together sessions.' },
+  },
+  // 1.7.0q: Şu An zamanı serisi (sunucu verir)
+  {
+    id: 'zaman_3',
+    emoji: '⚡',
+    name: { tr: 'Tam Zamanında', en: 'Right On Time' },
+    how: { tr: '3 gün üst üste Şu An zamanını yakala', en: 'Catch Şu An time 3 days in a row' },
+    done: { tr: '3 gün üst üste Şu An zamanını yakaladın.', en: 'You caught Şu An time 3 days in a row.' },
+  },
+  {
+    id: 'zaman_7',
+    emoji: '🌩️',
+    name: { tr: 'Şimşek', en: 'Lightning' },
+    how: { tr: '7 gün üst üste Şu An zamanını yakala', en: 'Catch Şu An time 7 days in a row' },
+    done: { tr: '7 gün üst üste Şu An zamanını yakaladın.', en: 'You caught Şu An time 7 days in a row.' },
+  },
+  {
+    id: 'zaman_14',
+    emoji: '⏱️',
+    name: { tr: 'Saat Gibi', en: 'Like Clockwork' },
+    how: { tr: '14 gün üst üste Şu An zamanını yakala', en: 'Catch Şu An time 14 days in a row' },
+    done: { tr: '14 gün üst üste Şu An zamanını yakaladın.', en: 'You caught Şu An time 14 days in a row.' },
   },
 ];
 

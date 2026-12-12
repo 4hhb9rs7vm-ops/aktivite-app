@@ -11,6 +11,13 @@ import { Avatar } from '@/components/QrSheet';
 import { NotifNudge } from '@/components/NotifNudge';
 import { getFriendsMedia, mediaLine, type FriendsMedia } from '@/lib/media';
 import { GameCard, GameMenu } from '@/components/GameCard';
+import { ImpressionPrompt } from '@/components/Belonging';
+import { FriendMetaLine, ShareCityPrompt } from '@/components/ShareProfile';
+import { openIdeaSheet, submitIdea } from '@/lib/ideas';
+import { MsgSuggestBox, SentenceBuilder } from '@/components/SentenceBuilder';
+import { FriendCard } from '@/components/FriendCard';
+import { GiftSheet, type GiftSrc } from '@/components/GiftSheet';
+import { MediaLinks, MediaPicker } from '@/components/MediaPicker';
 import { track } from '@/lib/analytics';
 import { onChatPush, setOpenChatFriend } from '@/lib/notifications';
 import { GAME_COLORS, GAME_META, LEVELS, getGames, inviteGame, levelOf, type GameKind, type GamesState } from '@/lib/games';
@@ -32,7 +39,13 @@ import {
   loadFmsgLib,
   logSearchMiss,
   searchFmsg,
+  giftsFor,
+  giftName,
   isLibMsg,
+  MEDIA_Q_MUSIC,
+  MEDIA_Q_WATCH,
+  mediaInfo,
+  onFmsgDefsChanged,
   reactFriendMsg,
   replyFriendMsg,
   sendFriendMsg,
@@ -92,7 +105,7 @@ const TEXT = {
       not_friend: 'Artık arkadaş değilsiniz.',
       you_closed: 'Bu kişiden mesaj almayı kapattın. Önce mesajları aç.',
       closed: 'Bu kişi şu an mesaj almıyor.',
-      not_now: 'Bu mesaj şu an gönderilemiyor.',
+      not_now: '🔄 Arkadaşının anı değişmiş, bu mesaj artık uymuyor. Mesajlar yenilendi.',
       limit: 'Bugünlük mesaj hakkın doldu.',
       need_moment: '⚡ Yeni sohbet için önce anını seç.',
       network: 'Bağlantı yok, biraz sonra tekrar dene.',
@@ -133,7 +146,7 @@ const TEXT = {
       not_friend: "You're no longer friends.",
       you_closed: 'You turned off messages from this person. Turn them on first.',
       closed: "This person isn't taking messages right now.",
-      not_now: "This message can't be sent right now.",
+      not_now: "🔄 Your friend's moment changed, so this message no longer fits. Messages refreshed.",
       limit: "You've used today's messages.",
       need_moment: '⚡ Pick your moment first to start a chat.',
       network: 'No connection, try again a bit later.',
@@ -168,6 +181,7 @@ function clockOf(iso: string): string {
 
 // 1.6.6i: "Daha fazla" ekranının kategorileri (emoji klavyesi gibi). kind: katalogdaki tür, lib: depo kategorisi (friend_msg_catalog.cat)
 const CATS: { id: string; emoji: string; tr: string; en: string; kind?: FmsgKind; lib?: string }[] = [
+  { id: 'meet', emoji: '🙋', tr: 'Tanışma', en: 'Get to know', lib: 'Tanışma' }, // 164k: tanışma kutusu (en başta)
   { id: 'together', emoji: '🤝', tr: 'Birlikte', en: 'Together', kind: 'together' },
   { id: 'hello', emoji: '👋', tr: 'Selam', en: 'Hello', kind: 'hello', lib: 'Selam ve veda' },
   { id: 'check', emoji: '😊', tr: 'Hal hatır', en: 'Check in', kind: 'check', lib: 'Hal hatır' },
@@ -208,6 +222,10 @@ export function FriendChat(p: Props) {
   const [momentNudge, setMomentNudge] = useState(false); // 1.6.6w
   const [tab, setTab] = useState<string>('now'); // 1.6.6i: 'now' | kategori id | 'search'
   const [moreOpen, setMoreOpen] = useState(false);
+  const [cardOpen, setCardOpen] = useState(false); // 1.6.9z: Arkadaş kartı
+  const [picker, setPicker] = useState<{ mode: 'music' | 'watch'; replyTo: number | null } | null>(null); // 1.7.0a
+  const [, setDefTick] = useState(0);
+  useEffect(() => onFmsgDefsChanged(() => setDefTick((x) => x + 1)), []);
   // 1.6.6h: mesaj deposu araması
   const [q, setQ] = useState('');
   const missLogged = useRef(new Set<string>());
@@ -250,6 +268,7 @@ export function FriendChat(p: Props) {
   const [nudge, setNudge] = useState(0); // 1.6.4b: mesaj gönderince bildirim sorusu
   const [menu, setMenu] = useState(false);
   const [sheetFor, setSheetFor] = useState<FmsgItem | null>(null);
+  const [giftOpen, setGiftOpen] = useState<GiftSrc | null>(null); // 164f: Hediye et
   const scroll = useRef<ScrollView>(null);
   const alive = useRef(true);
   // 1.6.5h: oyunlar
@@ -395,6 +414,15 @@ export function FriendChat(p: Props) {
     return () => clearInterval(t);
   }, [visible, friend, supOpen, reload, loadSupport]);
 
+  // 164n: sohbet açık dururken arkadaşın anı ve saat değişebilir; mesaj listesi 45 sn'de bir tazelenir
+  useEffect(() => {
+    if (!visible || !friend || friend.official || supOpen) return;
+    const t = setInterval(() => {
+      if (AppState.currentState === 'active') reload();
+    }, 45000);
+    return () => clearInterval(t);
+  }, [visible, friend, supOpen, reload]);
+
   // 1.6.5h: açık oyun varken tahta canlı kalsın (4 sn), yoksa seyrek (20 sn)
   const liveGame = !!games?.games.some((g) => g.status === 'invited' || g.status === 'active');
   useEffect(() => {
@@ -500,7 +528,10 @@ export function FriendChat(p: Props) {
     const rdef = fmsgDef(lastMsg.key)?.replies.find((r) => r.key === lastMsg.reply);
     const tone = rdef?.tone ?? null;
     // 1.6.6f: dallanan akış: cevaba özel devam mesajları önce
-    (rdef?.next ?? []).forEach((k) => addQ(cat.find((d) => d.key === k && !sentToday.has(k))));
+    // 164n: devam mesajı da şu an gönderilebilir olmalı (arkadaşın anı / saat); değilse sunucu "şu an gönderilemiyor" der
+    (rdef?.next ?? []).forEach((k) =>
+      addQ(cat.find((d) => d.key === k && !sentToday.has(k) && (isLibMsg(d) || avail.some((x) => x.key === k))))
+    );
     if (tone === 'neg') {
       addQ(pool.find((d) => d.key === 'r_ok'));
       addQ(pool.find((d) => d.key === 'r_distract'));
@@ -636,6 +667,12 @@ export function FriendChat(p: Props) {
       return;
     }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    // 164f: hediyeye "Sıra bende" → karşı tarafın anına uygun hediye ekranı açılır
+    if (key === 'turn' && fmsgDef(m.key)?.kind === 'gift' && !f.official) {
+      await reload();
+      if (alive.current) setGiftOpen('turn');
+      return;
+    }
     // 1.6.6w: cevap serbest; bugün an seçmediyse nazik hatırlatma (tek dokunuşla Şu An'a)
     if (th && !th.pickedToday && !f.official && p.onGoNow && !r.pick) setMomentNudge(true);
     if (r.pick) {
@@ -691,17 +728,28 @@ export function FriendChat(p: Props) {
           <Pressable onPress={p.onClose} hitSlop={12} accessibilityRole="button" accessibilityLabel="Geri">
             <Ionicons name="chevron-back" size={26} color={NAVY} />
           </Pressable>
+          {/* 1.6.9z: başlığa dokununca Arkadaş kartı */}
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setCardOpen(true);
+            }}
+            style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}
+            accessibilityRole="button"
+            accessibilityLabel={tr ? `${name} kartı` : `${name} card`}
+          >
           <Avatar name={name} uid={f.id} />
-          <View style={{ flex: 1, gap: 2 }}>
+          <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
             <Text style={styles.name} numberOfLines={1}>
               {name}
               {f.official ? <Text style={styles.official}>{tr ? '  ✓ resmi' : '  ✓ official'}</Text> : null}
+              <Text style={styles.nameArrow}>{'  ›'}</Text>
             </Text>
             {info ? (
               <View style={styles.statusRow}>
                 <View style={styles.dot} />
                 <info.Icon size={14} color={info.fg} weight="duotone" />
-                <Text style={styles.status} numberOfLines={1}>
+                <Text style={[styles.status, { flexShrink: 1 }]} numberOfLines={2}>
                   {info.name}
                 </Text>
               </View>
@@ -717,7 +765,24 @@ export function FriendChat(p: Props) {
                 </Text>
               ) : null;
             })()}
+            {/* 1.6.9q: arkadaş açtıysa şehir / durum */}
+            {!f.official ? <FriendMetaLine friendId={f.id} lang={lang} /> : null}
           </View>
+          </Pressable>
+          {/* 164f: arkadaşın anına uygun hediye varsa hediye butonu */}
+          {!f.official && !th?.closedByMe && !th?.closedByThem && giftsFor(cat, actId).length > 0 ? (
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setGiftOpen('chat');
+              }}
+              style={({ pressed }) => [styles.playRound, styles.giftRound, pressed && { opacity: 0.85 }]}
+              accessibilityRole="button"
+              accessibilityLabel={tr ? 'Hediye et' : 'Send a gift'}
+            >
+              <Text style={styles.playRoundText}>🎁</Text>
+            </Pressable>
+          ) : null}
           {/* 1.6.5l: her zaman görünen oyun butonu */}
           {!f.official ? (
             <Pressable
@@ -728,11 +793,11 @@ export function FriendChat(p: Props) {
                 setGameMenu((v) => !v);
                 loadGames();
               }}
-              style={({ pressed }) => [styles.playPill, pressed && { opacity: 0.85 }]}
+              style={({ pressed }) => [styles.playRound, pressed && { opacity: 0.85 }]}
               accessibilityRole="button"
               accessibilityLabel={tr ? 'Oyna' : 'Play'}
             >
-              <Text style={styles.playPillText}>{tr ? '🎮 Oyna' : '🎮 Play'}</Text>
+              <Text style={styles.playRoundText}>🎮</Text>
             </Pressable>
           ) : null}
           <Pressable onPress={() => setMenu(true)} hitSlop={12} accessibilityRole="button" accessibilityLabel="Menü">
@@ -740,6 +805,57 @@ export function FriendChat(p: Props) {
           </Pressable>
         </View>
 
+        {giftOpen ? (
+          <GiftSheet
+            visible
+            lang={lang}
+            friendId={f.id}
+            friendName={f.name}
+            activityId={actId}
+            activityLabel={info ? info.name : null}
+            src={giftOpen}
+            onClose={() => setGiftOpen(null)}
+            onSent={() => {
+              reload();
+              setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 300);
+            }}
+          />
+        ) : null}
+        <MediaPicker
+          visible={!!picker}
+          lang={lang}
+          initial={picker?.mode ?? 'music'}
+          onClose={() => setPicker(null)}
+          onPick={async (key) => {
+            const replyTo = picker?.replyTo ?? null;
+            setPicker(null);
+            setMoreOpen(false);
+            const d = fmsgDef(key);
+            if (!d) return;
+            track('chat_media_send', { kind: key.startsWith('m:a:') ? 'artist' : 'title', reply: !!replyTo });
+            await send(d);
+            if (replyTo) {
+              await replyFriendMsg(replyTo, 'u_media');
+              reload();
+            }
+          }}
+        />
+        {cardOpen ? (
+          <FriendCard
+            friend={f}
+            lang={lang}
+            activityInfo={p.activityInfo}
+            onClose={() => setCardOpen(false)}
+            onMessage={() => setCardOpen(false)}
+            onPlay={() => {
+              setCardOpen(false);
+              setMoreOpen(false);
+              setGameMsg(null);
+              setGameMenu(true);
+              loadGames();
+            }}
+          />
+        ) : null}
         {(() => {
           // 1.6.6f: An eşleşmesi: ikiniz de şu an aynı andaysanız (ruh hali anları hariç; eşleşme yoksa hiçbir şey görünmez)
           const MOOD = new Set(['happy', 'calm', 'hurt', 'angry', 'bored', 'procrastinating', 'nothing', 'sick', 'money', 'sleep']);
@@ -831,7 +947,7 @@ export function FriendChat(p: Props) {
             const day = istanbulDay(m.at);
             const sep = day !== lastDay ? <Text style={styles.day}>{dayName(day)}</Text> : null;
             lastDay = day;
-            const rep = m.reply ? d.replies.find((x) => x.key === m.reply) : null;
+            const rep = m.reply && m.reply !== 'u_media' ? d.replies.find((x) => x.key === m.reply) : null;
             const pickInfo = d.kind === 'together' && m.reply === 'yes' && d.pick ? p.activityInfo(d.pick) : null;
             const bothNow = !!pickInfo && actId === d.pick && p.myActivityId === d.pick && day === today;
             const iCanJoin = !!pickInfo && m.mine && actId === d.pick && p.myActivityId !== d.pick && day === today;
@@ -842,7 +958,8 @@ export function FriendChat(p: Props) {
               left > 0 &&
               !th?.closedByMe &&
               !th?.closedByThem &&
-              avail.some((x) => x.key === back.key) &&
+              (avail.some((x) => x.key === back.key) || (isLibMsg(back) && back.cat === 'Tanışma')) && // 164k: tanışma sorularında "Sen de sor"
+
               !(th?.msgs ?? []).some((x) => x.mine && x.key === back.key && x.id > m.id);
             // 1.6.4s: soru kimin yazdığı tarafta, cevap karşı tarafta ayrı balon (üstünde hangi soruya cevap olduğu)
             return (
@@ -855,10 +972,21 @@ export function FriendChat(p: Props) {
                       setSheetFor(m);
                     }}
                     delayLongPress={300}
-                    style={[styles.bubble, m.mine ? styles.me : styles.them]}
+                    style={[styles.bubble, m.mine ? styles.me : styles.them, d.kind === 'gift' && !m.mine && styles.giftBubble]}
                     accessibilityRole="button"
                   >
-                    <Text style={[styles.bText, m.mine && { color: '#ffffff' }]}>{`${d.emoji} ${label(d)}`}</Text>
+                    {d.kind === 'gift' ? (
+                      <GiftCardBody
+                        emoji={d.emoji}
+                        title={giftName(d, tr)}
+                        media={m.body && m.body.startsWith('m:') ? mediaInfo(m.body)?.name ?? null : null}
+                        text={label(d)}
+                        mine={m.mine}
+                        fresh={Date.now() - Date.parse(m.at) < 10 * 60 * 1000}
+                      />
+                    ) : (
+                      <Text style={[styles.bText, m.mine && { color: '#ffffff' }]}>{`${d.emoji} ${label(d)}`}</Text>
+                    )}
                     <Text style={[styles.time, m.mine && { color: '#AFC0DA' }]}>
                       {clockOf(m.at)}
                       {m.auto && m.mine ? (tr ? '  ·  🤖 otomatik' : '  ·  🤖 automatic') : ''}
@@ -870,6 +998,9 @@ export function FriendChat(p: Props) {
                     ) : null}
                   </Pressable>
                 </View>
+                {m.key.startsWith('m:') && mediaInfo(m.key) ? (
+                  <MediaLinks name={mediaInfo(m.key)!.name} kind={mediaInfo(m.key)!.kind} mine={m.mine} lang={lang} />
+                ) : null}
                 {rep ? (
                   <View style={[styles.row, m.mine ? styles.rowThem : styles.rowMe, !!m.reactOnReply && { marginBottom: 14 }]}>
                     <Pressable
@@ -905,7 +1036,21 @@ export function FriendChat(p: Props) {
                   <View style={styles.ansWrap}>
                     <Text style={styles.ansKick}>{tx.answer}</Text>
                     <View style={styles.ansChips}>
-                      {d.replies.map((o) => (
+                      {MEDIA_Q_MUSIC.has(m.key) || MEDIA_Q_WATCH.has(m.key) ? (
+                        <Pressable
+                          onPress={() => {
+                            Haptics.selectionAsync().catch(() => {});
+                            setPicker({ mode: MEDIA_Q_MUSIC.has(m.key) ? 'music' : 'watch', replyTo: m.id });
+                          }}
+                          disabled={busy !== null}
+                          style={({ pressed }) => [styles.ansChip, styles.ansChipHot, pressed && { opacity: 0.8 }]}
+                          accessibilityRole="button"
+                        >
+                          <Text style={styles.chipText}>{MEDIA_Q_MUSIC.has(m.key) ? (tr ? '🎧 Sanatçı seç' : '🎧 Pick artist') : tr ? '📺 Dizi / film seç' : '📺 Pick a show'}</Text>
+                        </Pressable>
+                      ) : null}
+                      {/* 164o: ekip hesabına hediye gönderilemez; ekip hediyesinde "Sıra bende" yok */}
+                      {d.replies.filter((o) => o.key !== 'u_media' && !(f.official && d.kind === 'gift' && o.key === 'turn')).map((o) => (
                         <Pressable
                           key={o.key}
                           onPress={() => reply(m, o.key)}
@@ -961,6 +1106,10 @@ export function FriendChat(p: Props) {
               <Text style={styles.levelUpText}>{levelUp}</Text>
             </Pressable>
           ) : null}
+          {/* 1.6.9n: arkadaşa izlenim bırak (beğenilme açığı) */}
+          {!f.official ? <ImpressionPrompt friendId={f.id} name={name} lang={lang} /> : null}
+          {/* 1.6.9q: sohbet eden kişiye tek seferlik "şehrini göster" */}
+          {!f.official ? <ShareCityPrompt lang={lang} active={!!th?.msgs.some((m) => m.mine && !m.auto)} /> : null}
           {games?.games
             .filter((g) => !(g.status === 'done' && closedGames.includes(g.id)))
             .map((g) => (
@@ -1117,7 +1266,7 @@ export function FriendChat(p: Props) {
                       .map((d) => (
                         <Pressable
                           key={d.key}
-                          onPress={() => send(d)}
+                          onPress={() => (d.key === 'q_oneri' ? openIdeaSheet('team_chat') : send(d))}
                           disabled={busy !== null}
                           style={({ pressed }) => [styles.quickChip, styles.quickHot, pressed && { opacity: 0.85 }]}
                           accessibilityRole="button"
@@ -1182,6 +1331,10 @@ export function FriendChat(p: Props) {
                           ? tr
                             ? 'Mesaj ara'
                             : 'Search messages'
+                          : tab === 'build'
+                            ? tr
+                              ? '✏️ Kendi cümleni kur'
+                              : '✏️ Build your own message'
                           : (() => {
                               const c = catTabs.find((x) => x.id === tab);
                               return c ? `${c.emoji} ${tr ? c.tr : c.en} · ${c.items.length}` : '';
@@ -1200,15 +1353,19 @@ export function FriendChat(p: Props) {
                     </Pressable>
                   </View>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.catBar} contentContainerStyle={styles.catBarIn} keyboardShouldPersistTaps="handled">
-                    {[{ id: 'now', emoji: '⭐', tr: 'Şimdi', en: 'Now' }, ...catTabs, { id: 'search', emoji: '🔍', tr: 'Ara', en: 'Search' }].map((c) => {
+                    {[...catTabs.filter((x) => x.id === 'meet'), { id: 'build', emoji: '✏️', tr: 'Cümle kur', en: 'Build' }, { id: 'now', emoji: '⭐', tr: 'Şimdi', en: 'Now' }, { id: 'music', emoji: '🎧', tr: 'Ne dinliyorum', en: 'Listening' }, { id: 'watch', emoji: '📺', tr: 'Ne izliyorum', en: 'Watching' }, ...catTabs.filter((x) => x.id !== 'meet'), { id: 'search', emoji: '🔍', tr: 'Ara', en: 'Search' }].map((c) => {
                       const on = tab === c.id;
                       return (
                         <Pressable
                           key={c.id}
                           onPress={() => {
                             Haptics.selectionAsync().catch(() => {});
-                            setTab(c.id);
                             track('chat_cat', { cat: c.id });
+                            if (c.id === 'music' || c.id === 'watch') {
+                              setPicker({ mode: c.id as 'music' | 'watch', replyTo: null }); // 1.7.0a
+                              return;
+                            }
+                            setTab(c.id);
                           }}
                           style={[styles.catTab, on && styles.catTabOn]}
                           accessibilityRole="button"
@@ -1245,6 +1402,24 @@ export function FriendChat(p: Props) {
                       ) : null}
                     </View>
                   ) : null}
+                  {tab === 'build' ? (
+                    <SentenceBuilder
+                      lang={lang}
+                      friendAct={actId}
+                      friendName={name}
+                      busy={busy !== null}
+                      maxH={Math.round(winH * 0.42)}
+                      onSend={(key, meta) => {
+                        const d = fmsgDef(key);
+                        if (!d) return;
+                        track('chat_build_send', { s: meta.s, e: meta.e, friend_act: meta.fromFriend });
+                        track('chat_cat_send', { cat: 'build', lib: false });
+                        setMoreOpen(false);
+                        setQ('');
+                        send(d);
+                      }}
+                    />
+                  ) : (
                   <ScrollView style={{ maxHeight: Math.round(winH * 0.34), marginTop: 8 }} contentContainerStyle={styles.quick} keyboardShouldPersistTaps="handled">
                     {tabItems.length ? (
                       tabItems.map((d) => (
@@ -1270,7 +1445,31 @@ export function FriendChat(p: Props) {
                       ))
                     ) : tab === 'search' ? (
                       qOn ? (
-                        <Text style={styles.noneNow}>{tr ? 'Bu kelimeyle mesaj bulamadık. Not aldık, depoya ekleyeceğiz 🙌' : "No messages for that yet. We've noted it 🙌"}</Text>
+                        <View style={{ width: '100%' }}>
+                          <Text style={styles.noneNow}>{tr ? 'Tam bu mesaj yok 🙈 "✏️ Cümle kur" ile kendin kurabilirsin.' : 'No exact match 🙈 Try "✏️ Build".'}</Text>
+                          <MsgSuggestBox
+                            lang={lang}
+                            q={q.trim()}
+                            friendName={name}
+                            onSubmit={async (text) => {
+                              const r = await submitIdea('message', text);
+                              track('chat_msg_suggest', { result: r });
+                              return r === 'ok'
+                                ? 'ok'
+                                : r === 'limit'
+                                  ? tr
+                                    ? 'Bugünlük 3 öneri hakkını kullandın, yarın yine yaz.'
+                                    : "You've used today's 3 suggestions."
+                                  : r === 'need_moment'
+                                    ? tr
+                                      ? 'Öneri göndermek için önce bir an seç.'
+                                      : 'Pick a moment first.'
+                                    : tr
+                                      ? 'Bağlantı yok, biraz sonra tekrar dene.'
+                                      : 'No connection, try again later.';
+                            }}
+                          />
+                        </View>
                       ) : (
                         <Text style={styles.noneNow}>{tr ? 'Bir kelime yaz, 600 mesaj içinden bulalım.' : 'Type a word to search 600 messages.'}</Text>
                       )
@@ -1278,6 +1477,7 @@ export function FriendChat(p: Props) {
                       <Text style={styles.noneNow}>{tx.noneNow}</Text>
                     )}
                   </ScrollView>
+                  )}
                 </>
               ) : !f.official && left > 0 && quick.length ? (
                 <>
@@ -1348,13 +1548,15 @@ export function FriendChat(p: Props) {
                 </>
               ) : null}
               <View style={styles.footRow}>
-                <Text style={styles.left}>{tx.leftShort(left)}</Text>
+                {/* 1.6.9t: Şu An Ekibi sohbeti kısıtlı: sadece sık sorulanlar, öneri ve destek (mesaj hakkı ve "Diğer mesajlar" yok) */}
+                <Text style={styles.left}>{f.official ? (tr ? 'Ekibe sık sorulanlardan ya da destekten ulaşabilirsin' : 'Reach the team via FAQs or support') : tx.leftShort(left)}</Text>
 
-                {left > 0 && !moreOpen && !gameMenu ? (
+                {left > 0 && !moreOpen && !gameMenu && !f.official ? (
                   <Pressable
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
-                      setTab('now');
+                      // 164k: yeni arkadaşlıkta (sohbette 3'ten az mesaj) Tanışma sekmesiyle açılır
+                      setTab((th?.msgs.length ?? 0) < 3 && catTabs.some((x) => x.id === 'meet') ? 'meet' : 'now');
                       setQ('');
                       setGameMenu(false);
                       pickerSent.current = false;
@@ -1440,6 +1642,49 @@ export function FriendChat(p: Props) {
   );
 }
 
+// 164f: sohbette hediye kartı. Büyük emoji; yeni gelen hediyede (10 dk) zıplayıp hafifçe sallanır.
+// 164h: bir tık küçük; hediyenin adı ve (varsa) seçilen sanatçı / film adı üstünde yazar. Uzun basınca emoji bırakılır (balon).
+function GiftCardBody({ emoji, title, media, text, mine, fresh }: { emoji: string; title: string; media: string | null; text: string; mine: boolean; fresh: boolean }) {
+  const v = useRef(new Animated.Value(fresh ? 0 : 1)).current;
+  const w = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!fresh) return;
+    Animated.sequence([
+      Animated.spring(v, { toValue: 1, friction: 3.5, tension: 120, useNativeDriver: true }),
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(w, { toValue: 1, duration: 180, useNativeDriver: true }),
+          Animated.timing(w, { toValue: -1, duration: 360, useNativeDriver: true }),
+          Animated.timing(w, { toValue: 0, duration: 180, useNativeDriver: true }),
+          Animated.delay(900),
+        ]),
+        { iterations: 2 },
+      ),
+    ]).start();
+  }, [fresh, v, w]);
+  return (
+    <View style={[styles.giftCard, mine && styles.giftCardMe]}>
+      <Animated.Text
+        style={[
+          styles.giftEmoji,
+          {
+            transform: [
+              { scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) },
+              { rotate: w.interpolate({ inputRange: [-1, 1], outputRange: ['-10deg', '10deg'] }) },
+            ],
+          },
+        ]}
+      >
+        {emoji}
+      </Animated.Text>
+      <Text style={[styles.giftTitle, mine && { color: '#ffffff' }]} numberOfLines={2}>
+        {media ? `${title} · ${media}` : title}
+      </Text>
+      <Text style={[styles.giftText, mine && { color: '#DCE4F2' }]}>{text}</Text>
+    </View>
+  );
+}
+
 // 1.6.6g: tepki emojisi eklenince / değişince kısa bir "zıplama" animasyonu
 function PopEmoji({ e }: { e: string }) {
   const v = useRef(new Animated.Value(0)).current;
@@ -1453,6 +1698,13 @@ function PopEmoji({ e }: { e: string }) {
 }
 
 const styles = StyleSheet.create({
+  giftRound: { backgroundColor: '#FFF4E5', borderWidth: 1, borderColor: '#F4C98A' },
+  giftCard: { alignItems: 'center', paddingVertical: 4, paddingHorizontal: 8, minWidth: 150, maxWidth: 230 },
+  giftCardMe: {},
+  giftBubble: { backgroundColor: '#FFF4E5', borderColor: '#F4C98A', borderWidth: 1 },
+  giftEmoji: { fontSize: 40, lineHeight: 48 },
+  giftTitle: { fontFamily: 'DMSans_700Bold', fontSize: 14, color: '#7C5A12', textAlign: 'center', marginTop: 2 },
+  giftText: { fontFamily: 'DMSans_500Medium', fontSize: 13, color: '#9A6B1F', textAlign: 'center', marginTop: 2 },
   momentNudge: { backgroundColor: '#EEF0FF', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, marginBottom: 8 },
   momentNudgeText: { fontFamily: 'DMSans_700Bold', fontSize: 13, color: '#3730A3' },
   matchCard: { marginHorizontal: 12, marginTop: 8, backgroundColor: '#FFF7ED', borderRadius: 16, padding: 12, borderWidth: 1, borderColor: '#FED7AA' },
@@ -1523,6 +1775,10 @@ const styles = StyleSheet.create({
   quick: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 7 },
   quickChip: { backgroundColor: '#F1F2F7', borderRadius: 999, paddingVertical: 7, paddingHorizontal: 12, minHeight: 34, justifyContent: 'center', maxWidth: '100%' },
   quickHot: { backgroundColor: '#FFF4EA', borderWidth: 1.5, borderColor: PEACH },
+  ansChipHot: { backgroundColor: '#FFE3CF', borderColor: '#F4B88A', borderWidth: 1.5 },
+  playRound: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#7C3AED', alignItems: 'center', justifyContent: 'center', marginRight: 4 },
+  playRoundText: { fontSize: 19 },
+  nameArrow: { fontFamily: F.bold, fontSize: 15, color: '#9AA0B4' },
   playPill: { backgroundColor: '#7C3AED', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7, marginRight: 4,
     shadowColor: '#7C3AED', shadowOpacity: 0.35, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 3 },
   playPillText: { fontFamily: 'DMSans_700Bold', fontSize: 13.5, color: '#ffffff' },

@@ -271,10 +271,11 @@ export async function claimWelcomePoints(): Promise<boolean> {
 
 // ---------------------------------------------------------------- paylaşım ve davet puanları (1.5.7)
 // İlk paylaşım: bir kereliğine 100 puan (166o); sonraki günlerde paylaşım günü başına 10 puan (share_days) (sunucuda user_badges'e 'bonus_share').
-// Davet: bağlantıdan/koddan katılan her arkadaş için iki tarafa 50 puan (sunucu yazar, invite_bonus).
+// Davet: bağlantıdan/koddan katılan her arkadaş için iki tarafa 30 puan (164n; 13 Ara öncesi 50), davet edene 5. arkadaşta +50 (sunucu yazar, invite_bonus).
 export const SHARE_POINTS = 100;
 export const SHARE_DAY_POINTS = 10;
-export const INVITE_POINTS = 50;
+export const INVITE_POINTS = 30;
+export const INVITE_BONUS5 = 50;
 const SHARE_CLAIMED_KEY = 'share_points_v1';
 const INVITE_SEEN_KEY = 'invite_points_seen_v1';
 
